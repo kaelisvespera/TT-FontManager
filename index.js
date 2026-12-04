@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.2';
+  const VERSION = '1.9.3';
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const uid = () => Math.random().toString(36).slice(2, 9);
@@ -362,6 +362,15 @@
 
   /* ========== 字体挂载 ========== */
   const faces = new Map(), errs = new Map(), mem = new Map();
+  const pendingFileReads = new Map();
+  function readFontFile(id) {
+    if (mem.has(id)) return Promise.resolve(mem.get(id));
+    if (!pendingFileReads.has(id)) {
+      // The main document and embedded cards can request the same large file during startup.
+      pendingFileReads.set(id, idbGet(id).finally(() => pendingFileReads.delete(id)));
+    }
+    return pendingFileReads.get(id);
+  }
   const UPDATE_UI = () => { try { refreshAfterFont(); } catch (e) {} };
 
   const readBuf = f => f.arrayBuffer ? f.arrayBuffer() : new Promise((res, rej) => {
@@ -388,7 +397,7 @@
   }
   async function mountFile(e) {
     try {
-      let v = mem.get(e.id); if (!v) v = await idbGet(e.id);
+      const v = await readFontFile(e.id);
       if (!v) throw new Error('本地字体数据已丢失，请重新上传');
       const buf = v.arrayBuffer ? await v.arrayBuffer() : v;
       return await mountFace(e, buf);
@@ -611,10 +620,14 @@
   /* 「状态栏」= 聊天里插入的 HTML：正文顶层的 div / table / details 等块（里面没有普通段落 p）、iframe，
      以及类名 / id 含 status、状态 的元素；还可以在「全局」页填自定义选择器 */
   const HAS = (() => { try { doc.querySelector(':has(a)'); return true; } catch (e) { return false; } })();
-  const SBAR = '.mes_text > ' + (HAS ? ':not(:has(> p))' : '') + ':is(div,table,details,section,aside,article,center,fieldset,form,iframe,figure,header,footer,nav,main,dl)'
+  const SB_BLOCK = ':is(div,table,details,section,aside,article,center,fieldset,form,iframe,figure,header,footer,nav,main,dl)';
+  const statusSelector = filter => '.mes_text > ' + SB_BLOCK + filter
     + ',#chat iframe,#chat .TH-render,.mes_text [class*="status" i],.mes_text [id*="status" i],.mes_text [class*="状态"],.mes_text [id*="状态"],.mes_text [data-statusbar]';
-  const sbarSel = () => { const x = (S.sbarSel || '').trim(); if (x) { try { doc.querySelector(x); return SBAR + ',' + x; } catch (e) {} } return SBAR; };
-  let SBS = SBAR, NOSB = '';
+  const SBAR = statusSelector(HAS ? ':not(:has(> p))' : '');
+  // 流式正文频繁替换子节点，样式表使用观察器维护的段落标记，避免 :has 使旧消息也重新计算样式。
+  const STYLE_SBAR = statusSelector(HAS ? ':not([data-fm-with-p])' : '');
+  const extraStatusSelector = () => { const x = (S.sbarSel || '').trim(); if (x) { try { doc.querySelector(x); return ',' + x; } catch (e) {} } return ''; };
+  let SBS = SBAR;
   const FXDEF = '#e0e0e0';
   const NUMFACE = '@font-face{font-family:"FM-num";src:local("Helvetica Neue"),local("HelveticaNeue"),local("Roboto"),local("Arial"),local("Noto Sans"),local("Segoe UI");unicode-range:U+0030-0039}';
   const famN = g => withLang(resolveFamily(g.family));
@@ -695,7 +708,10 @@
   function buildCSS() {
     FAMS = {}; VALS = {};
     EF = effState();
-    SBS = sbarSel(); NOSB = `:not(:where(${SBS},:is(${SBS}) *))`;
+    const extra = extraStatusSelector();
+    SBS = SBAR + extra;
+    const styleStatus = STYLE_SBAR + extra;
+    const NOSB = `:not(:where(${styleStatus},:is(${styleStatus}) *))`;
     if (!S.enabled) return '';
     const LS = 'div,span,p,li,a,em,i,q,u,s,del,blockquote,b,strong,small,pre,code,td,th,label,dd,dt,summary,font,mark,figcaption,ul,ol,section,article,center,.name_text,.mesIDDisplay,.timestamp,.mes_timer,.tokenCounterDisplay,.swipes-counter';
     const LW = 'div,span,p,li,a,em,i,q,u,s,del,blockquote,small,pre,code,td,th,label,dd,dt,summary,font,mark,figcaption,ul,ol,section,article,center,.name_text,.mesIDDisplay,.timestamp,.mes_timer,.tokenCounterDisplay,.swipes-counter';
@@ -766,7 +782,7 @@
     if (ownS(G.user)) css += grp(uM, `${R} #chat .mes[is_user="true"] .mes_text`, { sbar: G.user.sbar, textBase: true });
     if (ownS(G.char)) css += grp(cM, `${R} #chat .mes:not([is_user="true"]) .mes_text`, { sbar: G.char.sbar, textBase: true });
     /* 状态栏自己的字号 / 粗细：默认不跟随，填了才单独生效 */
-    const sbs = (key, base) => { const g = G[key], d = []; if (g.sbSize != null) d.push(`font-size:${g.sbSize}px`); if (g.sbWeight != null) d.push(...weightDecls(g.sbWeight)); return d.length ? `${base} :is(${SBS})${X},${base} :is(${SBS}) :where(*)${X}{${wrap(d)}}\n` : ''; };
+    const sbs = (key, base) => { const g = G[key], d = []; if (g.sbSize != null) d.push(`font-size:${g.sbSize}px`); if (g.sbWeight != null) d.push(...weightDecls(g.sbWeight)); return d.length ? `${base} :is(${styleStatus})${X},${base} :is(${styleStatus}) :where(*)${X}{${wrap(d)}}\n` : ''; };
     css += sbs('global', `${R} body`) + sbs('chat', `${R} #chat`) + sbs('text', `${R} #chat .mes_text`) + sbs('user', `${R} #chat .mes[is_user="true"]`) + sbs('char', `${R} #chat .mes:not([is_user="true"])`);
     let C = EF.colors;
     if (S.colorFollow) { const A = autoColors(); if (A) { C = Object.assign({}, A); for (const k of CKEYS) if (EF.colors[k]) C[k] = EF.colors[k]; } }
@@ -813,12 +829,14 @@
   doc.head.insertBefore(topEl, doc.head.firstChild);
   let sbDirty = true;
   const statusPending = new Set(), surfaceContext = new Set();
-  let statusRemoved = false, lastFrameFaces, lastLangCss;
+  const statusToReview = new Set();
+  let lastFrameFaces, lastLangCss;
   const LAYER_OK = (() => { try { return typeof P.CSSLayerBlockRule !== 'undefined'; } catch (e) { return false; } })();
   let lastTop = null;
   function apply() {
     if (stopped) return;
     const cssAll = buildCSS();
+    prepareStatusBlocks();
     try { ensureUsed(); } catch (x) {}
     try { ensureLang(); } catch (x) {}
     const top = '@layer fmtop;' + (cssAll ? `@layer fmtop{${cssAll}}` : '');
@@ -894,7 +912,7 @@
           node.style.setProperty(prop, entry.value, entry.priority);
           saved.delete(prop);
         }
-      } else if (priority === 'important' && entry?.wanted !== next) {
+      } else if (priority === 'important' && entry?.wanted !== next && (entry || value !== next)) {
         node.style.setProperty(prop, next, 'important');
         saved.set(prop, { value: entry ? entry.value : value, priority, wanted: next, applied: node.style.getPropertyValue(prop) });
       }
@@ -915,8 +933,8 @@
       try { url = new URL(e.url, doc.baseURI).href; } catch { return ''; }
     } else if (e.kind === 'file') {
       if (!fileSources.has(e.id)) fileSources.set(e.id, (async () => {
-        const data = mem.get(e.id) || await idbGet(e.id);
-        return data ? P.URL.createObjectURL(new P.Blob([data])) : '';
+        const data = await readFontFile(e.id);
+        return data ? P.URL.createObjectURL(data instanceof P.Blob ? data : new P.Blob([data])) : '';
       })().catch(() => ''));
       const source = fileSources.get(e.id);
       url = await source;
@@ -940,71 +958,169 @@
 
   /* 主文档与每个可访问的样式作用域各观察自己的节点。 */
   const scopes = new Map(), frames = new Map();
-  const INLINE = '[style*="font"],[style*="line-height"],[style*="letter-spacing"]';
+  const INLINE = '[style*="!"]:is([style*="font" i],[style*="line-height" i],[style*="letter-spacing" i])';
   const isDocument = root => root.nodeType === 9;
   const excluded = node => !!node.closest(`${OWN},${ICON}`) || node.matches(PARTS);
-  const pageClassContext = node => node.matches('.mes,.mes_text') || excluded(node);
+  const ownIds = new Set(OWN.split(',').map(selector => selector.slice(1)));
+  const markedBlocks = new Set();
+  const blockMarker = 'data-fm-with-p';
+  let markingBlocks = false;
+  function unmarkBlock(block) {
+    markedBlocks.delete(block);
+    if (block.hasAttribute(blockMarker)) block.removeAttribute(blockMarker);
+  }
+  function syncBlock(block) {
+    if (block.parentElement?.classList.contains('mes_text') && block.matches(SB_BLOCK) && block.getRootNode() === doc) {
+      for (let child = block.firstElementChild; child; child = child.nextElementSibling) {
+        if (child.localName !== 'p') continue;
+        if (!block.hasAttribute(blockMarker)) block.setAttribute(blockMarker, '');
+        markedBlocks.add(block);
+        return;
+      }
+    }
+    unmarkBlock(block);
+  }
+  function syncMessageBlocks(message) {
+    for (let child = message.firstElementChild; child; child = child.nextElementSibling) syncBlock(child);
+  }
+  function markAddedBlocks(node) {
+    if (node.nodeType === 1) {
+      if (node.parentElement?.classList.contains('mes_text') || node.hasAttribute(blockMarker)) syncBlock(node);
+      if (node.classList.contains('mes_text')) syncMessageBlocks(node);
+    }
+    if (node.firstElementChild) node.querySelectorAll(`.mes_text,[${blockMarker}]`).forEach(el => {
+      if (el.hasAttribute(blockMarker)) syncBlock(el);
+      if (el.classList.contains('mes_text')) syncMessageBlocks(el);
+    });
+  }
+  function clearBlockMarkers() {
+    for (const block of markedBlocks) unmarkBlock(block);
+    markingBlocks = false;
+  }
+  function prepareStatusBlocks() {
+    const active = HAS && S.enabled;
+    if (markingBlocks === active) return;
+    if (!active) { clearBlockMarkers(); return; }
+    markingBlocks = true;
+    markAddedBlocks(doc);
+    if (scopes.has(doc)) observeScope(scopes.get(doc));
+    else addScope(doc, null, null);
+  }
+  const iconClass = /(?:^|[\t\n\f\r ])(?:fa[srbldtk]?|material-icons(?:-outlined|-round|-sharp|-two-tone)?|codicon|bi|iconfont|mdi|cm-foldGutter)(?=$|[\t\n\f\r ])/;
+  // Only classes/IDs referenced by the JS font rules can change a subtree's context.
+  const classContext = value => Number(iconClass.test(value) || /(?:^| )(?:fa-|material-symbols-)/.test(value))
+    | (/(?:^|\s)mes(?=$|\s)/.test(value) ? 2 : 0)
+    | (/(?:^|\s)mes_text(?=$|\s)/.test(value) ? 4 : 0)
+    | (/(?:^|\s)TH-render(?=$|\s)/.test(value) ? 8 : 0)
+    | (/status|状态/i.test(value) ? 16 : 0);
+  const idContext = value => (value === 'chat' ? 1 : 0) | (ownIds.has(value) ? 2 : 0)
+    | (/status|状态/i.test(value) ? 4 : 0) | (value === 'top-bar' || value === 'top-settings-holder' ? 8 : 0);
+  let scopeTreeChanged = false;
   function queueStatusCheck(node, inspectSubtree = false) {
-    if (S.sbarSel) { statusPending.add(doc); return; }
-    if (!S.enabled || EF?.g.global.sbar) return;
-    const message = node?.closest('.mes_text');
-    if (message) statusPending.add(message);
-    else if (inspectSubtree && node && (node.matches('.mes_text,#chat') || node.querySelector('.mes_text'))) statusPending.add(node);
+    if (!node || !S.enabled) return;
+    if (SBS !== SBAR) { statusPending.add(doc); return; }
+    if (EF?.g.global.sbar) return;
+    if (node.closest('.mes_text,#chat') || (inspectSubtree && node.querySelector('.mes_text,#chat'))) statusPending.add(node);
+  }
+  function reviewLocksWithin(node) {
+    if (!statusLocks.size) return;
+    if (statusLocks.has(node)) statusToReview.add(node);
+    if (node.firstElementChild) node.querySelectorAll('[data-fm-sb]').forEach(el => statusToReview.add(el));
   }
   const frameDocument = frame => {
     if (frame.hasAttribute('sandbox') && !frame.sandbox.contains('allow-same-origin')) return null;
     try { return frame.contentDocument; } catch { return null; }
   };
+  const watchedAttributes = ['style', 'class', 'id', 'is_user', 'data-statusbar', 'sandbox'];
+  function observeScope(scope) {
+    scope.customStatus = scope.root === doc && SBS !== SBAR;
+    const options = { childList: true, subtree: true, attributes: true, attributeOldValue: true };
+    if (scope.customStatus) options.characterData = true;
+    else options.attributeFilter = scope.root === doc && markingBlocks ? [...watchedAttributes, blockMarker] : watchedAttributes;
+    scope.observer.observe(scope.root, options);
+  }
   function addScope(root, parent, host) {
     if (scopes.has(root)) return;
-    const scope = { root, parent, host, anchor: parent?.anchor || host, inline: new Map(), pending: new Set([root]), candidates: new Set(), style: null, newScope: true, removed: false };
-    // 宿主常切换容器的状态类，仅在影响字体范围时重新检查其子树。
-    const pageClasses = new Map(isDocument(root) ? [root.documentElement, root.body, root.getElementById('chat')].filter(Boolean).map(node => [node, pageClassContext(node)]) : []);
+    const scope = { root, parent, host, anchor: parent?.anchor || host, inline: new Map(), pending: new Set([root]), candidates: new Set(), style: null, newScope: true };
     scope.observer = new P.MutationObserver(records => {
       for (const m of records) {
-        const element = m.target.nodeType === 1 ? m.target : null;
-        if (element?.closest(`${OWN},[data-fm-surface]`)) continue;
+        const element = m.target.nodeType === 1 ? m.target : m.target.parentElement;
         if (m.type === 'attributes') {
-          if (m.attributeName === 'class' && pageClasses.has(element)) {
-            const next = pageClassContext(element);
-            if (!S.sbarSel && pageClasses.get(element) === next) continue;
-            pageClasses.set(element, next);
+          if (m.attributeName === blockMarker) {
+            // morphdom removes attributes missing on the incoming copy of an otherwise retained node.
+            if (markingBlocks && element.hasAttribute(blockMarker) !== markedBlocks.has(element)) syncBlock(element);
+            continue;
           }
+          if (root === doc && markingBlocks && m.attributeName === 'class' &&
+              /(?:^|\s)mes_text(?=$|\s)/.test(m.oldValue || '') !== element.classList.contains('mes_text')) syncMessageBlocks(element);
+          if (scope.customStatus) {
+            // A user selector may depend on an attribute of a sibling or a distant ancestor.
+            if (m.attributeName === 'data-fm-sb' || m.attributeName === 'data-fm-tp') continue;
+            if (element.closest(`${OWN},[data-fm-surface]`) && m.attributeName !== 'id') continue;
+            queueStatusCheck(element);
+            if (!watchedAttributes.includes(m.attributeName)) continue;
+          }
+          if (m.attributeName === 'class' || m.attributeName === 'id') {
+            const context = m.attributeName === 'class' ? classContext : idContext;
+            if (context(m.oldValue || '') === context(element.getAttribute(m.attributeName) || '')) continue;
+          }
+          if (!scope.customStatus && element.closest(`${OWN},[data-fm-surface]`) && m.attributeName !== 'id') continue;
           if (m.attributeName === 'style') {
             if (element.matches(INLINE) || scope.inline.has(element)) scope.candidates.add(element);
-            if (root === doc && S.sbarSel) queueStatusCheck(element);
           } else {
             scope.pending.add(element);
+            scopeTreeChanged = true;
             if (root === doc) {
               queueStatusCheck(element, true);
+              reviewLocksWithin(element);
               surfaceContext.add(element);
             }
           }
         } else {
+          // Text replacements from streamed tokens cannot introduce a style, iframe or ShadowRoot.
+          if (!scope.customStatus && m.addedNodes.length <= 1 && m.removedNodes.length <= 1 && m.addedNodes[0]?.nodeType !== 1 && m.removedNodes[0]?.nodeType !== 1) continue;
+          if (element?.closest(`${OWN},[data-fm-surface]`)) continue;
+          if (scope.customStatus) queueStatusCheck(element || root);
+          let paragraphChanged = false;
           for (const node of m.addedNodes) {
             if (node.nodeType !== 1 || node.matches('[data-fm-surface]')) continue;
             scope.pending.add(node);
             if (root === doc) {
+              if (markingBlocks && node.getRootNode() === doc) markAddedBlocks(node);
               queueStatusCheck(node, true);
-              const message = element?.closest('.mes_text');
-              if (message) surfaceContext.add(message);
+              if (node.localName === 'p') paragraphChanged = true;
+              if (scopes.size > 1) surfaceContext.add(node);
             }
           }
           for (const node of m.removedNodes) {
             if (node.nodeType !== 1 || node.matches('[data-fm-surface]')) continue;
-            scope.removed = true;
+            if (scope.inline.has(node)) scope.candidates.add(node);
+            if (scope.inline.size && node.firstElementChild) node.querySelectorAll(INLINE).forEach(el => {
+              if (scope.inline.has(el)) scope.candidates.add(el);
+            });
+            if (scopes.size > 1 || frames.size) scopeTreeChanged = true;
             if (root === doc) {
-              statusRemoved = true;
-              queueStatusCheck(element);
-              const message = element?.closest('.mes_text');
-              if (message) surfaceContext.add(message);
+              if (markedBlocks.size && node.getRootNode() !== doc) {
+                unmarkBlock(node);
+                if (node.firstElementChild) node.querySelectorAll('[data-fm-with-p]').forEach(unmarkBlock);
+              }
+              reviewLocksWithin(node);
+              if (node.localName === 'p') paragraphChanged = true;
             }
+          }
+          if (paragraphChanged && element?.parentElement?.matches('.mes_text')) {
+            // The direct block becomes/leaves a status bar when its first/last <p> changes.
+            if (markingBlocks) syncBlock(element);
+            queueStatusCheck(element);
+            reviewLocksWithin(element);
+            scope.pending.add(element);
+            if (scopes.size > 1) surfaceContext.add(element);
           }
         }
       }
-      if (scope.removed || scope.pending.size || scope.candidates.size || statusPending.size) inSoon();
+      if (scopeTreeChanged || scope.pending.size || scope.candidates.size || statusPending.size || statusToReview.size) inSoon();
     });
-    scope.observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'id', 'is_user', 'data-statusbar', 'sandbox'] });
+    observeScope(scope);
     if (isDocument(root) && root.defaultView) {
       const proto = root.defaultView.Element.prototype;
       const original = proto.attachShadow;
@@ -1029,11 +1145,13 @@
     scopes.delete(scope.root);
   }
   function visitElement(scope, node) {
+    const shadow = node.shadowRoot;
+    if (!shadow && node.localName !== 'iframe') return;
     if (node.closest(OWN)) return;
-    if (node.shadowRoot && !excluded(node)) addScope(node.shadowRoot, scope, node);
+    if (shadow && !excluded(node)) addScope(shadow, scope, node);
     if (node.localName !== 'iframe') return;
     if (!frames.has(node)) {
-      const load = () => { scope.pending.add(node); inSoon(); };
+      const load = () => { scopeTreeChanged = true; scope.pending.add(node); inSoon(); };
       node.addEventListener('load', load);
       frames.set(node, { scope, load });
     }
@@ -1070,42 +1188,66 @@
     if (scope.style.textContent !== next) scope.style.textContent = next;
   }
   let scanInline = true;
+  function clearSurfaces() {
+    clearBlockMarkers();
+    for (const scope of scopes.values()) removeScope(scope);
+    for (const [frame, { load }] of frames) frame.removeEventListener('load', load);
+    frames.clear();
+  }
+  function belowPendingRoot(roots, node) {
+    for (let parent = node.parentNode; parent; parent = parent.parentNode) {
+      if (roots.has(parent)) return true;
+    }
+    return false;
+  }
   function updateSurfaces() {
+    if (!S.enabled) clearSurfaces();
+    else if (!scopes.has(doc)) addScope(doc, null, null);
     const fontRulesChanged = frameFaces !== lastFrameFaces || LANGCSS !== lastLangCss;
     lastFrameFaces = frameFaces;
     lastLangCss = LANGCSS;
     const changedAnchors = [...surfaceContext];
     const allContextsChanged = statusPending.has(doc);
-    for (const scope of scopes.values()) {
-      const { root, parent, host } = scope;
-      if (parent && (!scopes.has(parent.root) || !host.isConnected || host.getRootNode() !== parent.root || excluded(host) ||
-        (isDocument(root) && frameDocument(host) !== root))) removeScope(scope);
+    if (scopeTreeChanged) {
+      for (const scope of scopes.values()) {
+        const { root, parent, host } = scope;
+        if (!parent) continue;
+        const checkHost = parent.pending.has(host) || (parent.pending.size && belowPendingRoot(parent.pending, host));
+        if (!scopes.has(parent.root) || !host.isConnected || host.getRootNode() !== parent.root ||
+          (checkHost && (excluded(host) || (isDocument(root) && frameDocument(host) !== root)))) removeScope(scope);
+      }
+      for (const [frame, entry] of frames) {
+        if (frame.isConnected && frame.getRootNode() === entry.scope.root && scopes.has(entry.scope.root)) continue;
+        frame.removeEventListener('load', entry.load);
+        frames.delete(frame);
+      }
+      scopeTreeChanged = false;
     }
-    for (const [frame, entry] of frames) {
-      if (frame.isConnected && frame.getRootNode() === entry.scope.root && scopes.has(entry.scope.root)) continue;
-      frame.removeEventListener('load', entry.load);
-      frames.delete(frame);
+    // Restore the old scope before a node moved between roots can be adopted by the new one.
+    for (const scope of scopes.values()) {
+      for (const node of scope.candidates) {
+        if (!node.isConnected || node.getRootNode() !== scope.root) {
+          patchInline(scope, node, null);
+          scope.candidates.delete(node);
+        }
+      }
     }
     for (const scope of scopes.values()) {
       const { root, anchor } = scope;
+      if (root === doc && scope.customStatus !== (SBS !== SBAR)) observeScope(scope);
       const contextChanged = anchor && (allContextsChanged || changedAnchors.some(node => node.contains(anchor)));
-      const reapplyInline = scanInline || contextChanged;
+      const reapplyInline = scanInline || contextChanged || (root === doc && allContextsChanged);
       const candidates = scope.candidates;
-      if (reapplyInline || scope.removed) {
-        for (const node of scope.inline.keys()) {
-          if (reapplyInline || !node.isConnected || node.getRootNode() !== root) candidates.add(node);
-        }
-      }
-      scope.removed = false;
+      if (reapplyInline) for (const node of scope.inline.keys()) candidates.add(node);
       if (reapplyInline && S.enabled && !scope.pending.has(root)) root.querySelectorAll(INLINE).forEach(node => candidates.add(node));
       for (const pending of scope.pending) {
-        if (pending !== root && (!pending.isConnected || pending.getRootNode() !== root)) continue;
+        if (pending !== root && (!pending.isConnected || pending.getRootNode() !== root || (scope.pending.size > 1 && belowPendingRoot(scope.pending, pending)))) continue;
         const inspect = node => {
           visitElement(scope, node);
-          if (node.matches(INLINE)) candidates.add(node);
+          if (node.hasAttribute('style') && node.matches(INLINE)) candidates.add(node);
         };
         if (pending.nodeType === 1) inspect(pending);
-        pending.querySelectorAll('*').forEach(inspect);
+        if (pending.firstElementChild) pending.querySelectorAll('*').forEach(inspect);
       }
       scope.pending.clear();
       if (scope.newScope || reapplyInline || fontRulesChanged) updateScopeStyle(scope);
@@ -1119,7 +1261,7 @@
     scanInline = false;
     surfaceContext.clear();
     statusPending.clear();
-    statusRemoved = false;
+    statusToReview.clear();
   }
   let inT = 0;
 
@@ -1147,18 +1289,16 @@
   function sbFix() {
     const allStatuses = sbDirty || statusPending.has(doc);
     if (sbDirty) { clearLocks(statusLocks, 'data-fm-sb'); sbDirty = false; }
-    if (allStatuses || statusRemoved || statusPending.size || surfaceContext.size) {
-      for (const node of statusLocks.keys()) {
-        if (!node.isConnected || !isSb(node) || chainOf(node).some(key => EF.g[key].sbar)) releaseStyleLocks(statusLocks, node, 'data-fm-sb');
-      }
+    for (const node of allStatuses ? statusLocks.keys() : statusToReview) {
+      if (!node.isConnected || !node.matches(SBS) || node.parentElement?.closest(SBS) || chainOf(node).some(key => EF.g[key].sbar)) releaseStyleLocks(statusLocks, node, 'data-fm-sb');
     }
     if (stopped || !S.enabled || !EF || EF.g.global.sbar || (!allStatuses && !statusPending.size)) return;
     if (!Object.entries(VALS).some(([key, value]) => FAMS[key] || value.size != null || value.weight != null || value.lineHeight != null || value.ls != null) && !langStack()) return;
     const roots = new Set();
     for (const target of allStatuses ? [doc] : statusPending) {
-      if (target !== doc && !target.isConnected) continue;
+      if (target !== doc && (!target.isConnected || (statusPending.size > 1 && belowPendingRoot(statusPending, target)))) continue;
       if (target !== doc && target.matches(SBS)) roots.add(target);
-      target.querySelectorAll(SBS).forEach(node => roots.add(node));
+      if (target.firstElementChild) target.querySelectorAll(SBS).forEach(node => roots.add(node));
     }
     const todo = [];
     for (const e of roots) {
@@ -1180,6 +1320,7 @@
     try { for (const [e, props] of todo) { const cs = P.getComputedStyle(e); vals.push(props.map(p => cs.getPropertyValue(p))); } }
     finally { styleEl.disabled = false; topEl.disabled = false; }
     todo.forEach(([node, props], i) => {
+      if (!statusLocks.has(node)) statusLocks.set(node, new Map());
       props.forEach((prop, j) => {
         if (!node.style.getPropertyValue(prop) && vals[i][j]) lockStyle(statusLocks, node, prop, vals[i][j]);
       });
@@ -3223,9 +3364,7 @@
     if (stopped) return;
     stopped = true;
     clearTimeout(applyT); clearTimeout(saveT); clearTimeout(toastT); clearTimeout(fontUiT); clearTimeout(wandT); clearTimeout(extT); clearTimeout(extMsgT); clearInterval(themeT); clearTimeout(inT); clearTimeout(ballTapT);
-    for (const scope of scopes.values()) removeScope(scope);
-    for (const [frame, { load }] of frames) frame.removeEventListener('load', load);
-    frames.clear();
+    clearSurfaces();
     for (const id of fileSources.keys()) releaseFontUrl(id);
     P.removeEventListener('resize', onResize);
     doc.removeEventListener('pointerdown', onOutDown, true); doc.removeEventListener('pointerup', onOutUp, true); doc.removeEventListener('pointercancel', onOutCancel, true);

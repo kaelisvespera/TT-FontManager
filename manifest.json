@@ -1,9 +1,9 @@
 {
-  "display_name": "Pie•字体管理（TT 全界面版）",
+  "display_name": "字体管理",
   "loading_order": 10,
   "requires": [],
   "optional": [],
   "js": "index.js",
   "author": "huixiangdanta · 授权二改",
-  "version": "1.9.0"
+  "version": "1.9.1"
 }

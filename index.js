@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.4';
+  const VERSION = '1.9.5';
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const uid = () => Math.random().toString(36).slice(2, 9);
@@ -78,7 +78,7 @@
   const UD = { fs: 13, pw: 330, ph: 520, ballTr: 0, ballSize: 44, ballIconSize: 50, panelTr: 0 };
   const DEFUI = () => ({ bg: 'gray', custom: '#f4f4f5', panel: null, btn: null, pw: null, ph: null, fs: null, fc: '', pf: '', ball: false, ballV: 2, v3: 1, ballHidden: false, ballColor: '', ballFollow: false, ballTr: null, ballSize: null, ballShape: 'circle', ballBorder: true, ballBorderColor: '', ballDot: '', ballDotOff: '', ballDotOn: false, ballDotBorder: true, ballDotBorderColor: '', ballIcon: 'star', ballIconSolid: false, panelTr: null, ballIconSize: null, ballIconColor: '', v5: 1, v6: 1, v7: 1, fold: { builtin: true, mine: false, libMine: false, libBuiltin: true, lang: true, pv: false, pvSaved: false, theme: false, recipe: false, fontList: false, ballShape: true, ballColorSec: true, ballSizeSec: true, ballTrSec: true, ballBorderSec: true, ballDotSec: true, ballIconSec: true } });
   const DEF = () => ({
-    enabled: true, tab: 'type', useThemeInitialStyles: false,
+    enabled: true, tab: 'type', useThemeInitialStyles: false, preservePluginFonts: true, extraPluginPanels: '',
     g: Object.fromEntries(GROUPS.map(k => [k, { ...newGroup(), sbar: k === 'global' }])),
     colors: Object.fromEntries(CKEYS.map(k => [k, ''])),
     cx: Object.fromEntries(CKEYS.map(k => [k, newCx()])),
@@ -244,6 +244,8 @@
         s.use = (o.use && typeof o.use === 'object' && o.use.id) ? { id: String(o.use.id), theme: String(o.use.theme || '') } : null;
         s.sbarSel = typeof o.sbarSel === 'string' ? o.sbarSel : '';
         s.useThemeInitialStyles = o.useThemeInitialStyles === true;
+        s.preservePluginFonts = o.preservePluginFonts !== false;
+        s.extraPluginPanels = typeof o.extraPluginPanels === 'string' ? o.extraPluginPanels : '';
         s.bdel = Array.isArray(o.bdel) ? o.bdel.filter(k => PRE_MAP[k]) : []; s.lang = {}; if (o.lang && typeof o.lang === 'object') for (const k of ['en', 'ja', 'ko', 'ru', 'th', 'ar']) if (typeof o.lang[k] === 'string' && /^[pf]:/.test(o.lang[k])) s.lang[k] = o.lang[k];
         s.bfams = {}; if (o.bfams && typeof o.bfams === 'object') for (const k of Object.keys(o.bfams)) if (PRE_MAP[k] && Array.isArray(o.bfams[k])) s.bfams[k] = o.bfams[k].filter(x => typeof x === 'string' && x).slice(0, 8);
         s.resetProps = typeof o.resetProps === 'string' ? o.resetProps : '';
@@ -568,9 +570,37 @@
   const PARTS = ':is(svg,svg *):not(text):not(tspan):not(textPath)';
   const CODE = 'pre,code,kbd,samp';
   const FONT_TEXT = `:not(:where(${CODE},:is(${CODE}) *))`;
-  const X = `:not(:where(${OWN},:is(${OWN}) *,${ICON},:is(${ICON}) *,${PARTS}))`;
-  const XB = X;
-  const X2 = X + ':not(code):not(pre)';
+  // These are panel and card boundaries. The surrounding chat and shared TT menus stay under TT typography.
+  const pluginPanels = [
+    '#dollars-world-host', '#dollars-world-fab-host',
+    '#qqj-panel-host', '#qqj-dialog-host', '#qqj-fab-host', '[data-qqj-inline-host]',
+    '#sp-modal-root', '#sp-dialog-host', '#sp-fab', '#sp-portable-import-overlay', '#sp-toast-host',
+    '[data-sp-inline-host]', 'sp-anchor-icon',
+    '#pocket-phone-host', '#pocket-phone-card-host', '#tmt-fab-host', '#tmt-card-fab-host',
+    '#st-tools-home', '#st-tools-dock', '#st-tools-editor', '[data-fm-preserve-font]',
+  ];
+  const panelTokens = value => value.split(/[\s,，]+/).filter(Boolean);
+  const validPanelToken = token => /^[#.][\w\u0080-\uFFFF-]+$/.test(token);
+  let pluginRoots = '', excludedAncestors = '', X = '';
+  let pluginIds = new Set(), pluginClasses = new Set();
+  const inPluginPanel = node => !!pluginRoots && !!node.closest(pluginRoots);
+  function syncPluginProtection() {
+    const extra = panelTokens(S.extraPluginPanels).filter(validPanelToken);
+    const selectors = S.preservePluginFonts
+      ? [...pluginPanels, ...extra.map(token => token[0] + P.CSS.escape(token.slice(1)))] : [];
+    const next = selectors.join(',');
+    if (X && pluginRoots === next) return;
+    pluginRoots = next;
+    const roots = next ? OWN + ',' + next : OWN;
+    excludedAncestors = roots + ',' + ICON;
+    X = `:not(:where(${roots},:is(${roots}) *,${ICON},:is(${ICON}) *,${PARTS}))`;
+    const names = S.preservePluginFonts ? [...pluginPanels, ...extra] : [];
+    pluginIds = new Set(names.filter(key => key.startsWith('#')).map(key => key.slice(1)));
+    pluginClasses = new Set(names.filter(key => key.startsWith('.')).map(key => key.slice(1)));
+    for (const scope of scopes.values()) scope.pending.add(scope.root);
+    scopeTreeChanged = true;
+    sbDirty = true;
+  }
   const CEL = { em: ['em', 'i'], strong: ['b', 'strong'], quote: ['q'], blockquote: ['blockquote'], u: ['u'], del: ['del', 's', 'strike'], code: ['pre', 'code', 'kbd', 'samp'] };
 
   /* 把「全局 > 聊天页 > 正文 > 角色」逐层叠加：后面的只覆盖自己设置过的项，其余继承前面的 */
@@ -726,7 +756,7 @@
     const pse = (b, x, decl, list) => list.map(p => `${b}${x}${p},${b} :where(*)${x}${p}`).join(',') + `{${decl}}\n`;
     const wrap = arr => arr.map(x => x + '!important').join(';');
     const grp = (g, base, o) => {
-      const xb = XB + (o.sbar ? '' : NOSB);
+      const xb = X + (o.sbar ? '' : NOSB);
       let css = '';
       const fam = famN(g);
       const a = [];
@@ -776,7 +806,7 @@
     if (GG.size != null) css += `${R} body{--mainFontSize:${GG.size}px!important}\n`;
     { const gf = famN(GM); if (gf) css += `${R}{--mainFontFamily:${gf}!important}\n`; }
     css += grp(GM, `${R} body`, { famDesc: GF, sbar: G.global.sbar });
-    { const ls = langStack(); if (ls && !resolveFamily(GM.family)) css += `${sel(`${R} body`, '*', XB + FONT_TEXT + (G.global.sbar ? '' : NOSB))}{font-family:${ls},var(--mainFontFamily),system-ui,sans-serif!important}\n`; }
+    { const ls = langStack(); if (ls && !resolveFamily(GM.family)) css += `${sel(`${R} body`, '*', X + FONT_TEXT + (G.global.sbar ? '' : NOSB))}{font-family:${ls},var(--mainFontFamily),system-ui,sans-serif!important}\n`; }
     css += grp(CH, `${R} #chat`, { sbar: G.chat.sbar });
     if (CH.size != null) css += `${R} #chat{--mainFontSize:${CH.size}px!important}\n`;
     const T = `${R} #chat .mes_text`;
@@ -792,7 +822,7 @@
     css += sbs('global', `${R} body`) + sbs('chat', `${R} #chat`) + sbs('text', `${R} #chat .mes_text`) + sbs('user', `${R} #chat .mes[is_user="true"]`) + sbs('char', `${R} #chat .mes:not([is_user="true"])`);
     let C = EF.colors;
     if (S.colorFollow) { const A = autoColors(); if (A) { C = Object.assign({}, A); for (const k of CKEYS) if (EF.colors[k]) C[k] = EF.colors[k]; } }
-    const nsb = G.text.sbar ? '' : NOSB, xbT = XB + nsb, x2T = X2 + nsb;
+    const nsb = G.text.sbar ? '' : NOSB, xbT = X + nsb, x2T = X + ':not(code):not(pre)' + nsb;
     if (C.text) {
       const gt = gParse(C.text);
       if (gt.dir) css += `${T}${x2T},${T} :where(p,li,a)${x2T}{${wrap(gDecls(gt))}}\n`;
@@ -841,6 +871,7 @@
   let lastTop = null, surfaceStylesActive = false;
   function apply() {
     if (stopped) return;
+    syncPluginProtection();
     const cssAll = buildCSS();
     surfaceStylesActive = cssAll.length > 0;
     prepareStatusBlocks(surfaceStylesActive && cssAll.includes(blockMarker));
@@ -967,7 +998,7 @@
   const scopes = new Map(), frames = new Map();
   const INLINE = '[style*="!"]:is([style*="font" i],[style*="line-height" i],[style*="letter-spacing" i])';
   const isDocument = root => root.nodeType === 9;
-  const excluded = node => !!node.closest(`${OWN},${ICON}`) || node.matches(PARTS);
+  const excluded = node => !!node.closest(excludedAncestors) || node.matches(PARTS);
   const ownIds = new Set(OWN.split(',').map(selector => selector.slice(1)));
   const markedBlocks = new Set();
   const blockMarker = 'data-fm-with-p';
@@ -1019,8 +1050,9 @@
     | (/(?:^|\s)mes(?=$|\s)/.test(value) ? 2 : 0)
     | (/(?:^|\s)mes_text(?=$|\s)/.test(value) ? 4 : 0)
     | (/(?:^|\s)TH-render(?=$|\s)/.test(value) ? 8 : 0)
-    | (/status|状态/i.test(value) ? 16 : 0);
-  const idContext = value => (value === 'chat' ? 1 : 0) | (ownIds.has(value) ? 2 : 0)
+    | (/status|状态/i.test(value) ? 16 : 0)
+    | (pluginClasses.size && value.split(/\s+/).some(name => pluginClasses.has(name)) ? 32 : 0);
+  const idContext = value => (value === 'chat' ? 1 : 0) | (ownIds.has(value) ? 2 : 0) | (pluginIds.has(value) ? 16 : 0)
     | (/status|状态/i.test(value) ? 4 : 0) | (value === 'top-bar' || value === 'top-settings-holder' ? 8 : 0);
   let scopeTreeChanged = false;
   function queueStatusCheck(node, inspectSubtree = false) {
@@ -1038,7 +1070,7 @@
     if (frame.hasAttribute('sandbox') && !frame.sandbox.contains('allow-same-origin')) return null;
     try { return frame.contentDocument; } catch { return null; }
   };
-  const watchedAttributes = ['style', 'class', 'id', 'is_user', 'data-statusbar', 'sandbox'];
+  const watchedAttributes = ['style', 'class', 'id', 'is_user', 'data-statusbar', 'sandbox', 'data-fm-preserve-font', 'data-qqj-inline-host', 'data-sp-inline-host'];
   function observeScope(scope) {
     scope.customStatus = scope.root === doc && SBS !== SBAR;
     const options = { childList: true, subtree: true, attributes: true, attributeOldValue: true };
@@ -1154,7 +1186,7 @@
   function visitElement(scope, node) {
     const shadow = node.shadowRoot;
     if (!shadow && node.localName !== 'iframe') return;
-    if (node.closest(OWN)) return;
+    if (node.closest(OWN) || inPluginPanel(node)) return;
     if (shadow && !excluded(node)) addScope(shadow, scope, node);
     if (node.localName !== 'iframe') return;
     if (!frames.has(node)) {
@@ -1224,7 +1256,7 @@
           (checkHost && (excluded(host) || (isDocument(root) && frameDocument(host) !== root)))) removeScope(scope);
       }
       for (const [frame, entry] of frames) {
-        if (frame.isConnected && frame.getRootNode() === entry.scope.root && scopes.has(entry.scope.root)) continue;
+        if (frame.isConnected && frame.getRootNode() === entry.scope.root && scopes.has(entry.scope.root) && !inPluginPanel(frame)) continue;
         frame.removeEventListener('load', entry.load);
         frames.delete(frame);
       }
@@ -1297,7 +1329,7 @@
     const allStatuses = sbDirty || statusPending.has(doc);
     if (sbDirty) { clearLocks(statusLocks, 'data-fm-sb'); sbDirty = false; }
     for (const node of allStatuses ? statusLocks.keys() : statusToReview) {
-      if (!node.isConnected || !node.matches(SBS) || node.parentElement?.closest(SBS) || chainOf(node).some(key => EF.g[key].sbar)) releaseStyleLocks(statusLocks, node, 'data-fm-sb');
+      if (!node.isConnected || inPluginPanel(node) || !node.matches(SBS) || node.parentElement?.closest(SBS) || chainOf(node).some(key => EF.g[key].sbar)) releaseStyleLocks(statusLocks, node, 'data-fm-sb');
     }
     if (stopped || !S.enabled || !EF || EF.g.global.sbar || (!allStatuses && !statusPending.size)) return;
     if (!Object.entries(VALS).some(([key, value]) => FAMS[key] || value.size != null || value.weight != null || value.lineHeight != null || value.ls != null) && !langStack()) return;
@@ -1309,7 +1341,7 @@
     }
     const todo = [];
     for (const e of roots) {
-      if (e.tagName === 'IFRAME' || e.hasAttribute('data-fm-sb') || e.parentElement?.closest(SBS) || e.closest('#fm-panel')) continue;
+      if (e.tagName === 'IFRAME' || e.hasAttribute('data-fm-sb') || e.parentElement?.closest(SBS) || e.closest('#fm-panel') || inPluginPanel(e)) continue;
       const ch = chainOf(e), key = ch[0], g = VALS[key];
       if (!g || ch.some(k => EF.g[k].sbar)) continue;
       const props = [];
@@ -1342,7 +1374,7 @@
   function topFix(again) {
     const holder = doc.getElementById('top-settings-holder'), bar = doc.getElementById('top-bar');
     for (const node of topLocks.keys()) {
-      if (!node.isConnected) releaseStyleLocks(topLocks, node, 'data-fm-tp');
+      if (!node.isConnected || inPluginPanel(node)) releaseStyleLocks(topLocks, node, 'data-fm-tp');
     }
     if (!holder && !bar) return;
     const want = !!(S.enabled && EF && EF.g && EF.g.global && EF.g.global.size != null);
@@ -1354,8 +1386,8 @@
     tpSig = sig;
     tpClear();
     const read = el => { const cs = P.getComputedStyle(el); return [cs.getPropertyValue('font-size'), cs.getPropertyValue('--mainFontSize').trim()]; };
-    const panels = holder ? [...holder.querySelectorAll('.drawer-content')] : [];
-    const targets = [...doc.querySelectorAll('#top-bar,#top-settings-holder,#top-settings-holder .drawer,#top-settings-holder .drawer-toggle,#top-settings-holder .drawer-icon')];
+    const panels = holder ? [...holder.querySelectorAll('.drawer-content')].filter(el => !inPluginPanel(el)) : [];
+    const targets = [...doc.querySelectorAll('#top-bar,#top-settings-holder,#top-settings-holder .drawer,#top-settings-holder .drawer-toggle,#top-settings-holder .drawer-icon')].filter(el => !inPluginPanel(el));
     const pv = panels.map(read);
     let tv = [];
     styleEl.disabled = true; topEl.disabled = true;
@@ -1840,7 +1872,7 @@
     const g = S.g[key];
     return !!(g.family || g.sys || g.bold || g.thin || g.sbar !== (key === 'global') ||
       g.numSys === false || g.sbSize != null || g.sbWeight != null || PARAMS.some(([p]) => g[p] != null) ||
-      (key === 'text' && S.eye) || (key === 'global' && S.useThemeInitialStyles));
+      (key === 'text' && S.eye) || (key === 'global' && (S.useThemeInitialStyles || !S.preservePluginFonts || S.extraPluginPanels)));
   }
   function typographyField(key, [p, label, unit], inherited, locked = false) {
     const value = locked ? eyeParams()[p] : S.g[key][p];
@@ -1872,6 +1904,9 @@
       <div class="fm-advanced-body">
         <div class="fm-card">${PARAMS.slice(1).map(setting => typographyField(key, setting, inherited[setting[0]], eye)).join('')}</div>
         <div class="fm-card">${toggle('gsys', '使用设备系统字体', g.sys)}${toggle('gbold', '粗细增强', g.bold)}${toggle('gthin', '粗细减弱', g.thin)}</div>
+        ${isGlobal ? `<div class="fm-card">${toggle('pluginFonts', '保留插件自带字体', S.preservePluginFonts)}
+          <div class="fm-sub">已适配构画、百面相、千千结、两三事和千机伞。插件专用字体优先，普通文字可跟随酒馆。</div>
+          <details><summary>其他插件面板</summary><div class="fm-prw"><input type="text" id="fm-plugin-panels" aria-label="其他插件面板的 ID 或类名" placeholder="#面板ID, .面板类名" value="${esc(S.extraPluginPanels)}" autocomplete="off" spellcheck="false"></div></details></div>` : ''}
         ${isGlobal ? `<div class="fm-card">${toggle('themeInitials', '沿用主题首字和首行', S.useThemeInitialStyles)}
           <div class="fm-sub">减少流式回复时的样式计算。主题可单独设置首字、首行的字体、字号和字重。</div></div>` : ''}
         <div class="fm-card">${toggle('gsbar', '状态栏跟随此范围', g.sbar)}
@@ -2822,11 +2857,18 @@
         : `${label}的排版恢复跟随${GNAME[PARENT_SCOPE[scope]]}。`;
       ask(action, description, isGlobal ? '重置全界面' : '恢复继承', false, () => {
         S.g[scope] = { ...newGroup(), sbar: isGlobal };
-        if (isGlobal) S.useThemeInitialStyles = false;
+        if (isGlobal) { S.useThemeInitialStyles = false; S.preservePluginFonts = true; S.extraPluginPanels = ''; }
         if (scope === 'text') S.eye = false;
         apply(); save(); render();
         toast(isGlobal ? '已重置全界面排版' : `${label}已恢复继承`);
       });
+    }
+    else if (a === 'pluginFonts') {
+      S.preservePluginFonts = !S.preservePluginFonts;
+      t.classList.toggle('on', S.preservePluginFonts);
+      t.setAttribute('aria-checked', String(S.preservePluginFonts));
+      $('[data-act="greset"]').disabled = !hasScopeChanges('global');
+      apply(); save();
     }
     else if (a === 'themeInitials') {
       S.useThemeInitialStyles = !S.useThemeInitialStyles;
@@ -3096,6 +3138,18 @@
   SR.addEventListener('focusout', ev => { const el = ev.target; if (el.dataset && el.dataset.phg && el.dataset.ph != null) el.placeholder = el.dataset.ph; });
   SR.addEventListener('change', ev => {
     const el = ev.target;
+    if (el.id === 'fm-plugin-panels') {
+      const tokens = panelTokens(el.value);
+      if (!tokens.every(validPanelToken)) {
+        el.value = S.extraPluginPanels;
+        toast('请输入 #面板ID 或 .面板类名，多个用逗号分隔');
+        return;
+      }
+      S.extraPluginPanels = [...new Set(tokens)].join(', ');
+      el.value = S.extraPluginPanels;
+      $('[data-act="greset"]').disabled = !hasScopeChanges('global');
+      apply(); save(); return;
+    }
     if (el.id === 'fm-src') { S.pv.src = el.value; save(); return; }
     if (el.id === 'fm-tgt') { S.pv.tgt = el.value; save(); return; }
     /* 面板大小 / 悬浮球：输入完成后再生效，留空即默认 */

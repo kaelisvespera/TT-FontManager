@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.3';
+  const VERSION = '1.9.4';
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const uid = () => Math.random().toString(36).slice(2, 9);
@@ -78,7 +78,7 @@
   const UD = { fs: 13, pw: 330, ph: 520, ballTr: 0, ballSize: 44, ballIconSize: 50, panelTr: 0 };
   const DEFUI = () => ({ bg: 'gray', custom: '#f4f4f5', panel: null, btn: null, pw: null, ph: null, fs: null, fc: '', pf: '', ball: false, ballV: 2, v3: 1, ballHidden: false, ballColor: '', ballFollow: false, ballTr: null, ballSize: null, ballShape: 'circle', ballBorder: true, ballBorderColor: '', ballDot: '', ballDotOff: '', ballDotOn: false, ballDotBorder: true, ballDotBorderColor: '', ballIcon: 'star', ballIconSolid: false, panelTr: null, ballIconSize: null, ballIconColor: '', v5: 1, v6: 1, v7: 1, fold: { builtin: true, mine: false, libMine: false, libBuiltin: true, lang: true, pv: false, pvSaved: false, theme: false, recipe: false, fontList: false, ballShape: true, ballColorSec: true, ballSizeSec: true, ballTrSec: true, ballBorderSec: true, ballDotSec: true, ballIconSec: true } });
   const DEF = () => ({
-    enabled: true, tab: 'type',
+    enabled: true, tab: 'type', useThemeInitialStyles: false,
     g: Object.fromEntries(GROUPS.map(k => [k, { ...newGroup(), sbar: k === 'global' }])),
     colors: Object.fromEntries(CKEYS.map(k => [k, ''])),
     cx: Object.fromEntries(CKEYS.map(k => [k, newCx()])),
@@ -243,6 +243,7 @@
         }
         s.use = (o.use && typeof o.use === 'object' && o.use.id) ? { id: String(o.use.id), theme: String(o.use.theme || '') } : null;
         s.sbarSel = typeof o.sbarSel === 'string' ? o.sbarSel : '';
+        s.useThemeInitialStyles = o.useThemeInitialStyles === true;
         s.bdel = Array.isArray(o.bdel) ? o.bdel.filter(k => PRE_MAP[k]) : []; s.lang = {}; if (o.lang && typeof o.lang === 'object') for (const k of ['en', 'ja', 'ko', 'ru', 'th', 'ar']) if (typeof o.lang[k] === 'string' && /^[pf]:/.test(o.lang[k])) s.lang[k] = o.lang[k];
         s.bfams = {}; if (o.bfams && typeof o.bfams === 'object') for (const k of Object.keys(o.bfams)) if (PRE_MAP[k] && Array.isArray(o.bfams[k])) s.bfams[k] = o.bfams[k].filter(x => typeof x === 'string' && x).slice(0, 8);
         s.resetProps = typeof o.resetProps === 'string' ? o.resetProps : '';
@@ -718,7 +719,9 @@
     const GF = '*';
     const PT = 'p,span,em,i,u,b,strong,a,q,small,mark,font,del,s,li,td,th,label,blockquote';
     const IT = 'span,em,i,u,b,strong,a,q,small,mark,font,del,s,code';
-    const thinC = (followVars() || { bg: '#ffffff' }).bg;
+    // 只有减弱字重的描边需要读取酒馆背景色。
+    const usesThin = Object.values(EF.g).some(group => group.thin) || Object.values(EF.cx).some(style => style.thin);
+    const thinC = usesThin ? (followVars()?.bg || '#ffffff') : '';
     const sel = (b, d, x) => d ? `${b}${x},${b} :where(${d})${x}` : `${b}${x}`;
     const pse = (b, x, decl, list) => list.map(p => `${b}${x}${p},${b} :where(*)${x}${p}`).join(',') + `{${decl}}\n`;
     const wrap = arr => arr.map(x => x + '!important').join(';');
@@ -752,11 +755,14 @@
         if (o.textBase) css += `${R} #chat .mes${xb},${R} #chat .mes_block${xb}{filter:none!important;-webkit-filter:none!important}\n`;
       }
       if (wd.length) css += `${sel(base, o.famDesc ? o.famDesc : LW, xb)}{${wrap(wd)}}\n`;
-      const pd = [];
-      if (fam && !o.famDesc) css += pse(base, xb + FONT_TEXT, wrap([`font-family:${fam}`]), ['::first-letter', '::first-line']);
-      if (g.size != null && !o.famDesc) pd.push(`font-size:${g.size}px`);
-      if (g.weight != null && !o.famDesc) pd.push(...weightDecls(g.weight));
-      if (pd.length && !o.famDesc) css += pse(base, xb, wrap(pd), ['::first-letter', '::first-line']);
+      if (!o.famDesc && !S.useThemeInitialStyles) {
+        const pseudos = ['::first-letter', '::first-line'];
+        if (fam) css += pse(base, xb + FONT_TEXT, wrap([`font-family:${fam}`]), pseudos);
+        const pd = [];
+        if (g.size != null) pd.push(`font-size:${g.size}px`);
+        if (g.weight != null) pd.push(...weightDecls(g.weight));
+        if (pd.length) css += pse(base, xb, wrap(pd), pseudos);
+      }
       if (g.para != null) css += `${base} p${xb}{margin-top:0!important;margin-bottom:${g.para}px!important}\n`;
       return css;
     };
@@ -832,11 +838,12 @@
   const statusToReview = new Set();
   let lastFrameFaces, lastLangCss;
   const LAYER_OK = (() => { try { return typeof P.CSSLayerBlockRule !== 'undefined'; } catch (e) { return false; } })();
-  let lastTop = null;
+  let lastTop = null, surfaceStylesActive = false;
   function apply() {
     if (stopped) return;
     const cssAll = buildCSS();
-    prepareStatusBlocks();
+    surfaceStylesActive = cssAll.length > 0;
+    prepareStatusBlocks(surfaceStylesActive && cssAll.includes(blockMarker));
     try { ensureUsed(); } catch (x) {}
     try { ensureLang(); } catch (x) {}
     const top = '@layer fmtop;' + (cssAll ? `@layer fmtop{${cssAll}}` : '');
@@ -997,8 +1004,8 @@
     for (const block of markedBlocks) unmarkBlock(block);
     markingBlocks = false;
   }
-  function prepareStatusBlocks() {
-    const active = HAS && S.enabled;
+  function prepareStatusBlocks(needed) {
+    const active = HAS && needed;
     if (markingBlocks === active) return;
     if (!active) { clearBlockMarkers(); return; }
     markingBlocks = true;
@@ -1201,7 +1208,7 @@
     return false;
   }
   function updateSurfaces() {
-    if (!S.enabled) clearSurfaces();
+    if (!surfaceStylesActive) clearSurfaces();
     else if (!scopes.has(doc)) addScope(doc, null, null);
     const fontRulesChanged = frameFaces !== lastFrameFaces || LANGCSS !== lastLangCss;
     lastFrameFaces = frameFaces;
@@ -1833,7 +1840,7 @@
     const g = S.g[key];
     return !!(g.family || g.sys || g.bold || g.thin || g.sbar !== (key === 'global') ||
       g.numSys === false || g.sbSize != null || g.sbWeight != null || PARAMS.some(([p]) => g[p] != null) ||
-      (key === 'text' && S.eye));
+      (key === 'text' && S.eye) || (key === 'global' && S.useThemeInitialStyles));
   }
   function typographyField(key, [p, label, unit], inherited, locked = false) {
     const value = locked ? eyeParams()[p] : S.g[key][p];
@@ -1865,6 +1872,8 @@
       <div class="fm-advanced-body">
         <div class="fm-card">${PARAMS.slice(1).map(setting => typographyField(key, setting, inherited[setting[0]], eye)).join('')}</div>
         <div class="fm-card">${toggle('gsys', '使用设备系统字体', g.sys)}${toggle('gbold', '粗细增强', g.bold)}${toggle('gthin', '粗细减弱', g.thin)}</div>
+        ${isGlobal ? `<div class="fm-card">${toggle('themeInitials', '沿用主题首字和首行', S.useThemeInitialStyles)}
+          <div class="fm-sub">减少流式回复时的样式计算。主题可单独设置首字、首行的字体、字号和字重。</div></div>` : ''}
         <div class="fm-card">${toggle('gsbar', '状态栏跟随此范围', g.sbar)}
           <div class="fm-sub">也应用到同源前端卡</div>
           ${typographyField(key, ['sbSize', '状态栏字号', 'px'], inherited.sbSize)}
@@ -2813,10 +2822,18 @@
         : `${label}的排版恢复跟随${GNAME[PARENT_SCOPE[scope]]}。`;
       ask(action, description, isGlobal ? '重置全界面' : '恢复继承', false, () => {
         S.g[scope] = { ...newGroup(), sbar: isGlobal };
+        if (isGlobal) S.useThemeInitialStyles = false;
         if (scope === 'text') S.eye = false;
         apply(); save(); render();
         toast(isGlobal ? '已重置全界面排版' : `${label}已恢复继承`);
       });
+    }
+    else if (a === 'themeInitials') {
+      S.useThemeInitialStyles = !S.useThemeInitialStyles;
+      t.classList.toggle('on', S.useThemeInitialStyles);
+      t.setAttribute('aria-checked', String(S.useThemeInitialStyles));
+      $('[data-act="greset"]').disabled = !hasScopeChanges('global');
+      apply(); save();
     }
     else if (a === 'gsys' || a === 'gsbar' || a === 'gnum') {
       const g = S.g[editScope];
@@ -3349,7 +3366,7 @@
   };
   const tryExt = () => { if (addExtEntry() || ++extTry > 30) return; extT = later(tryExt, 1000); };
   tryExt();
-  tryWand(); addScope(doc, null, null); inSoon();
+  tryWand();
   let lastTheme = curTheme();
   const themeT = P.setInterval(() => { try {
     if (doc.hidden) return;

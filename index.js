@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.1';
+  const VERSION = '1.9.2';
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const uid = () => Math.random().toString(36).slice(2, 9);
@@ -1233,7 +1233,7 @@
   /* ========== 界面样式（无阴影 / 无模糊） ========== */
   const ui = doc.createElement('style'); ui.id = 'fm-ui-style';
   const UICSS = `
-  #fm-btn{position:fixed;left:0;top:0;z-index:99998;width:var(--bs,44px);height:var(--bs,44px);display:none;align-items:center;justify-content:center;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:none;color:var(--bfg,#18181b);opacity:var(--bop,1);-webkit-tap-highlight-color:transparent}
+  #fm-btn{appearance:none;-webkit-appearance:none;padding:0;border:0;background:none;position:fixed;left:0;top:0;z-index:99998;width:var(--bs,44px);height:var(--bs,44px);display:none;align-items:center;justify-content:center;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:none;color:var(--bfg,#18181b);opacity:var(--bop,1);-webkit-tap-highlight-color:transparent}
   #fm-btn svg{position:relative;width:var(--bis,50%);height:var(--bis,50%);display:block;pointer-events:none;color:var(--bic,var(--bfg,#18181b))}
   #fm-btn svg.bgs{position:absolute;left:0;top:0;width:100%;height:100%}
   #fm-btn .bgs *{fill:var(--bbg,#fff);stroke:var(--bring,#e4e4e7);stroke-width:1px;stroke-linejoin:round;vector-effect:non-scaling-stroke}
@@ -1614,7 +1614,7 @@
   const isDark = () => lum(themeVars().bg) < 0.5;
 
   /* ========== DOM ========== */
-  const btn = doc.createElement('div'); btn.id = 'fm-btn';
+  const btn = doc.createElement('button'); btn.id = 'fm-btn'; btn.type = 'button'; btn.setAttribute('aria-label', NAME);
   const panel = doc.createElement('div'); panel.id = 'fm-panel';
   const SR = panel.attachShadow({ mode: 'open' });
   const pst = doc.createElement('style'); pst.textContent = PANEL_CSS; SR.appendChild(pst);
@@ -3073,7 +3073,18 @@
     if (ballTapT && now - ballTapAt < 340) { clearTimeout(ballTapT); ballTapT = 0; hideBall(); return; }
     ballTapAt = now; ballTapT = later(() => { ballTapT = 0; togglePanel(); }, 340);
   };
-  makeDrag(btn, bp, () => 1, r => { S.ui.btn = { x: r.x, y: r.y }; save(); }, ballTap);
+  // 收纳工具转发 click()。原球的单击和双击走同一个点击入口，拖动结束时跳过点击。
+  let draggedBall = false;
+  btn.addEventListener('pointerdown', () => { draggedBall = false; });
+  makeDrag(btn, bp, () => 1, r => { draggedBall = true; S.ui.btn = { x: r.x, y: r.y }; save(); });
+  btn.addEventListener('click', event => {
+    if (event.isTrusted && event.detail > 0) {
+      if (!draggedBall) ballTap();
+      return;
+    }
+    clearTimeout(ballTapT); ballTapT = 0;
+    if (panel.style.display !== 'flex') openPanel();
+  });
   makeDrag(panel, pp, t => {
     if (t.closest && t.closest('[data-nodrag],input,textarea,select,.fm-mask')) return 0;
     return t.closest && t.closest('.fm-top') ? 1 : 2;
@@ -3108,7 +3119,7 @@
     if (!S.ui.ballHidden) placeBall();
     refreshLookTab();
   };
-  const skipTarget = t => !t || !t.nodeType || panel.contains(t) || btn.contains(t) || (wandEl && wandEl.contains(t));
+  const skipTarget = t => isIn(t) || t.closest?.('#st-tools-dock');
   const wake = e => { if (e && skipTarget(e.target)) return; toggleBallVis(); };
   let lastTap = { t: 0, x: 0, y: 0 };
   const onTap2 = e => {

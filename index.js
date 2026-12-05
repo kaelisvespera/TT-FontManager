@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.6';
+  const VERSION = '1.9.7';
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const uid = () => Math.random().toString(36).slice(2, 9);
@@ -3370,7 +3370,7 @@
   const tryWand = () => { if (addWand() || ++wandTry > 30) return; wandT = later(tryWand, 1000); };
 
   /* Anonymous, opt-in snapshots of the current reply. No chat text is retained. */
-  const diagInterval = 250, diagLimit = 120;
+  const diagInterval = 250, diagLimit = 120, diagTailMs = 1250;
   let streamDiag = null, streamDiagTimer = 0;
   function diagNodeId(session, node) {
     if (!session.ids.has(node)) session.ids.set(node, ++session.nextId);
@@ -3391,13 +3391,22 @@
     const generating = doc.body.dataset.generating === 'true';
     const swiping = doc.body.dataset.swiping === 'true';
     const active = generating || swiping;
+    const now = P.performance.now();
     if (event === 'tick') {
-      if (doc.hidden || (!active && !session.active && !session.afterGeneration)) return;
-      if (active !== session.active) event = active ? 'generation-start' : 'generation-end';
-      else if (!active) event = 'after-generation';
+      if (doc.hidden) return;
+      if (generating !== session.generating) event = generating ? 'generation-start' : 'generation-end';
+      else if (swiping !== session.swiping) event = swiping ? 'swipe-start' : 'swipe-end';
+      else if (!active && session.tailUntil) {
+        event = session.tailEvent;
+        if (now >= session.tailUntil) session.tailUntil = 0;
+      } else if (!active) return;
     }
-    session.active = active;
-    session.afterGeneration = event === 'generation-end';
+    if (!active && (session.generating || session.swiping)) {
+      session.tailUntil = now + diagTailMs;
+      session.tailEvent = session.generating ? 'after-generation' : 'after-swipe';
+    } else if (active) session.tailUntil = 0;
+    session.generating = generating;
+    session.swiping = swiping;
     const processor = active ? P.SillyTavern?.getContext?.()?.streamingProcessor : null;
     const visible = node => {
       if (!node?.isConnected || !node.clientHeight) return false;
@@ -3412,9 +3421,10 @@
       chat?.querySelector(`:scope > .mes[mesid="${messageId}"]`) : null;
     const message = streamMessage || chat?.querySelector(':scope > .mes.last_mes');
     const body = message?.querySelector('.mes_text') || null;
+    const previousChat = session.chat;
     session.chat = chat;
     diagMutations(session, session.observer.takeRecords());
-    const observed = active ? body : null;
+    const observed = active || now < session.tailUntil ? body : null;
     if (observed !== session.observed) {
       session.observer.disconnect();
       if (observed) session.observer.observe(observed, { childList: true });
@@ -3427,7 +3437,8 @@
     const fontSource = ['file', 'url', 'css', 'html'].includes(imported?.kind) ? imported.kind :
       fontKey === SYSV ? 'system' : fontKey.startsWith('p:') ? 'preset' : 'theme';
     const row = {
-      ms: Math.round(P.performance.now() - session.start), event, generating, swiping, enabled: S.enabled,
+      ms: Math.round(now - session.start), event, generating, swiping, enabled: S.enabled,
+      viewportHeight: Math.round(P.visualViewport?.height ?? P.innerHeight),
       stream: processor ? processor.isStopped ? 'stopped' : processor.isFinished ? 'finished' : 'active' : 'none',
       themeInitials: S.useThemeInitialStyles, preservePluginFonts: S.preservePluginFonts,
       fontSource,
@@ -3443,7 +3454,9 @@
       const clip = chat.getBoundingClientRect();
       const scrollTop = Math.round(chat.scrollTop);
       row.chat = {
-        top: scrollTop, delta: session.scrollTop == null ? 0 : scrollTop - session.scrollTop,
+        top: scrollTop, delta: previousChat !== chat || session.scrollTop == null ? 0 : scrollTop - session.scrollTop,
+        bottomGap: Math.max(0, Math.round(chat.scrollHeight - chat.clientHeight - scrollTop)),
+        gestureAgoMs: session.gestureAt == null ? null : Math.round(now - session.gestureAt),
         height: chat.clientHeight, scrollHeight: chat.scrollHeight,
         bounded: chat.dataset.ttChatSurface === 'bounded',
         bootstrapping: chat.dataset.ttChatBootstrap === 'true',
@@ -3455,6 +3468,10 @@
         const hit = doc.elementFromPoint((viewLeft + viewRight) / 2, (viewTop + viewBottom) / 2);
         const rowHit = hit?.closest('.mes');
         row.chat.center = body?.contains(hit) ? 'reply' : !chat.contains(hit) ? 'outside' : rowHit ? 'message' : 'chat';
+        if (hit && !chat.contains(hit)) {
+          row.chat.overlay = hit.closest('dialog[open], .popup') ? 'dialog' :
+            hit.closest('#extensions_settings, #extensions_settings2') ? 'extensions' : 'other';
+        }
         if (row.chat.bounded) {
           row.chat.spacers = [...chat.querySelectorAll(':scope > tt-chat-spacer')].flatMap(spacer => {
             const bounds = spacer.getBoundingClientRect();
@@ -3522,7 +3539,8 @@
     }
     session.rows.push(row);
     if (session.rows.length > diagLimit) {
-      session.rows.splice(1, 1);
+      const ordinary = session.rows.findIndex((row, i) => i > 0 && i < session.rows.length - 1 && row.event === 'tick' && !row.removed);
+      session.rows.splice(ordinary < 0 ? 1 : ordinary, 1);
       session.dropped++;
     }
   }
@@ -3531,15 +3549,33 @@
     streamDiagTimer = 0;
     if (!streamDiag) return;
     streamDiag.observer.disconnect();
+    streamDiag.lifecycle.disconnect();
+    if (streamDiag.frame) P.cancelAnimationFrame(streamDiag.frame);
+    for (const name of ['touchmove', 'wheel']) doc.removeEventListener(name, streamDiag.onGesture, true);
     streamDiag.observed = null;
     streamDiag.chat = null;
   }
   function startStreamDiag() {
     const session = {
       start: P.performance.now(), rows: [], ids: new WeakMap(), nextId: 0,
-      active: false, observed: null, added: 0, removed: 0, removedIds: [], dropped: 0,
+      generating: false, swiping: false, tailUntil: 0, frame: 0,
+      observed: null, added: 0, removed: 0, removedIds: [], dropped: 0,
     };
     session.observer = new P.MutationObserver(records => diagMutations(session, records));
+    session.lifecycle = new P.MutationObserver(() => {
+      if (session.frame || doc.hidden) return;
+      session.frame = P.requestAnimationFrame(() => {
+        session.frame = 0;
+        if (streamDiag === session && streamDiagTimer &&
+            (session.generating !== (doc.body.dataset.generating === 'true') ||
+             session.swiping !== (doc.body.dataset.swiping === 'true'))) sampleStreamDiag('tick');
+      });
+    });
+    session.onGesture = event => {
+      if (session.chat?.contains(event.target)) session.gestureAt = P.performance.now();
+    };
+    session.lifecycle.observe(doc.body, { attributes: true, attributeFilter: ['data-generating', 'data-swiping'] });
+    for (const name of ['touchmove', 'wheel']) doc.addEventListener(name, session.onGesture, { capture: true, passive: true });
     streamDiag = session;
     sampleStreamDiag('start');
     streamDiagTimer = P.setInterval(() => sampleStreamDiag('tick'), diagInterval);
@@ -3562,7 +3598,7 @@
       }
     }
     return JSON.stringify({
-      kind: 'TT-FontManager stream', schema: 1, extension: VERSION, platform, browser,
+      kind: 'TT-FontManager stream', schema: 2, extension: VERSION, platform, browser,
       viewport: [P.innerWidth, P.innerHeight], pixelRatio: P.devicePixelRatio,
       intervalMs: diagInterval, dropped, rows: rows.filter(Boolean),
     });

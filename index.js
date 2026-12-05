@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.5';
+  const VERSION = '1.9.6';
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const uid = () => Math.random().toString(36).slice(2, 9);
@@ -3369,6 +3369,205 @@
   let wandTry = 0, wandT = 0;
   const tryWand = () => { if (addWand() || ++wandTry > 30) return; wandT = later(tryWand, 1000); };
 
+  /* Anonymous, opt-in snapshots of the current reply. No chat text is retained. */
+  const diagInterval = 250, diagLimit = 120;
+  let streamDiag = null, streamDiagTimer = 0;
+  function diagNodeId(session, node) {
+    if (!session.ids.has(node)) session.ids.set(node, ++session.nextId);
+    return session.ids.get(node);
+  }
+  function diagMutations(session, records) {
+    for (const record of records) {
+      for (const node of record.addedNodes) if (node.nodeType === 1) session.added++;
+      for (const node of record.removedNodes) {
+        if (node.nodeType !== 1) continue;
+        session.removed++;
+        if (session.removedIds.length < 12) session.removedIds.push(diagNodeId(session, node));
+      }
+    }
+  }
+  function sampleStreamDiag(event) {
+    const session = streamDiag;
+    const generating = doc.body.dataset.generating === 'true';
+    const swiping = doc.body.dataset.swiping === 'true';
+    const active = generating || swiping;
+    if (event === 'tick') {
+      if (doc.hidden || (!active && !session.active && !session.afterGeneration)) return;
+      if (active !== session.active) event = active ? 'generation-start' : 'generation-end';
+      else if (!active) event = 'after-generation';
+    }
+    session.active = active;
+    session.afterGeneration = event === 'generation-end';
+    const processor = active ? P.SillyTavern?.getContext?.()?.streamingProcessor : null;
+    const visible = node => {
+      if (!node?.isConnected || !node.clientHeight) return false;
+      const bounds = node.getBoundingClientRect();
+      return bounds.bottom > 0 && bounds.top < P.innerHeight && P.getComputedStyle(node).visibility === 'visible';
+    };
+    const mainChat = doc.querySelector('#sheld > #chat');
+    const streamChat = processor?.messageDom?.closest('#chat');
+    const chat = [streamChat, mainChat, session.chat].find(visible) || [...doc.querySelectorAll('#chat')].find(visible);
+    const messageId = processor?.messageId;
+    const streamMessage = Number.isInteger(messageId) && messageId >= 0 ?
+      chat?.querySelector(`:scope > .mes[mesid="${messageId}"]`) : null;
+    const message = streamMessage || chat?.querySelector(':scope > .mes.last_mes');
+    const body = message?.querySelector('.mes_text') || null;
+    session.chat = chat;
+    diagMutations(session, session.observer.takeRecords());
+    const observed = active ? body : null;
+    if (observed !== session.observed) {
+      session.observer.disconnect();
+      if (observed) session.observer.observe(observed, { childList: true });
+      session.observed = observed;
+    }
+
+    const group = message?.getAttribute('is_user') === 'true' ? 'user' : 'char';
+    const fontKey = VALS[group]?.family || '';
+    const imported = fontKey.startsWith('f:') ? S.fonts.find(font => font.id === fontKey.slice(2)) : null;
+    const fontSource = ['file', 'url', 'css', 'html'].includes(imported?.kind) ? imported.kind :
+      fontKey === SYSV ? 'system' : fontKey.startsWith('p:') ? 'preset' : 'theme';
+    const row = {
+      ms: Math.round(P.performance.now() - session.start), event, generating, swiping, enabled: S.enabled,
+      stream: processor ? processor.isStopped ? 'stopped' : processor.isFinished ? 'finished' : 'active' : 'none',
+      themeInitials: S.useThemeInitialStyles, preservePluginFonts: S.preservePluginFonts,
+      fontSource,
+      fileFontReady: imported?.kind === 'file' ? faces.get(imported.id)?.status === 'loaded' : null,
+      languageFonts: Object.values(S.lang).some(Boolean), eye: EF?.eye || false,
+      gradient: !!gParse(EF?.colors.text).dir,
+      added: session.added, removed: session.removed, removedIds: session.removedIds,
+    };
+    session.added = 0;
+    session.removed = 0;
+    session.removedIds = [];
+    if (chat) {
+      const clip = chat.getBoundingClientRect();
+      const scrollTop = Math.round(chat.scrollTop);
+      row.chat = {
+        top: scrollTop, delta: session.scrollTop == null ? 0 : scrollTop - session.scrollTop,
+        height: chat.clientHeight, scrollHeight: chat.scrollHeight,
+        bounded: chat.dataset.ttChatSurface === 'bounded',
+        bootstrapping: chat.dataset.ttChatBootstrap === 'true',
+      };
+      session.scrollTop = scrollTop;
+      const viewTop = Math.max(0, clip.top), viewBottom = Math.min(P.innerHeight, clip.bottom);
+      const viewLeft = Math.max(0, clip.left), viewRight = Math.min(P.innerWidth, clip.right);
+      if (viewBottom > viewTop && viewRight > viewLeft) {
+        const hit = doc.elementFromPoint((viewLeft + viewRight) / 2, (viewTop + viewBottom) / 2);
+        const rowHit = hit?.closest('.mes');
+        row.chat.center = body?.contains(hit) ? 'reply' : !chat.contains(hit) ? 'outside' : rowHit ? 'message' : 'chat';
+        if (row.chat.bounded) {
+          row.chat.spacers = [...chat.querySelectorAll(':scope > tt-chat-spacer')].flatMap(spacer => {
+            const bounds = spacer.getBoundingClientRect();
+            const height = Math.round(Math.min(viewBottom, bounds.bottom) - Math.max(viewTop, bounds.top));
+            return height > 0 ? [{
+              kind: spacer.dataset.ttChatSpacer === 'top' ? 'top' : 'middle', height,
+            }] : [];
+          });
+        }
+      }
+      if (body) {
+        const rect = body.getBoundingClientRect(), style = P.getComputedStyle(body);
+        const messageStyle = P.getComputedStyle(message);
+        const top = Math.max(viewTop, rect.top), bottom = Math.min(viewBottom, rect.bottom);
+        const left = Math.max(viewLeft, rect.left), right = Math.min(viewRight, rect.right);
+        const blocks = new Set();
+        row.reply = {
+          node: diagNodeId(session, body), elements: body.childElementCount,
+          paragraphs: body.getElementsByTagName('p').length, nodes: body.childNodes.length,
+          height: Math.round(rect.height), inView: Math.max(0, Math.round(bottom - top)),
+          fontSize: style.fontSize, fontWeight: style.fontWeight, lineHeight: style.lineHeight,
+          display: style.display, visibility: style.visibility, opacity: style.opacity,
+          messageContentVisibility: messageStyle.contentVisibility, messageOpacity: messageStyle.opacity,
+        };
+        for (const ratio of [0.12, 0.36, 0.62, 0.86]) {
+          if (bottom <= top || right <= left) break;
+          const hit = doc.elementFromPoint(left + (right - left) * 0.35, top + (bottom - top) * ratio);
+          let block = hit && body.contains(hit) ? hit : null;
+          while (block && block !== body && block.parentElement !== body) block = block.parentElement;
+          if (block && block !== body) {
+            const sibling = block.previousElementSibling;
+            if (sibling) blocks.add(sibling);
+            blocks.add(block);
+            if (block.nextElementSibling) blocks.add(block.nextElementSibling);
+          }
+          const hitStyle = block && P.getComputedStyle(hit);
+          (row.hits ||= []).push(block ? {
+            node: block === body ? 'reply' : diagNodeId(session, block),
+            opacity: hitStyle.opacity, visibility: hitStyle.visibility,
+          } : chat.contains(hit) ? 'chat' : 'outside');
+        }
+        if (body.lastElementChild) blocks.add(body.lastElementChild);
+        row.blocks = [...blocks].map(block => {
+          const bounds = block.getBoundingClientRect(), css = P.getComputedStyle(block);
+          const first = block.firstChild;
+          let textLayout = null;
+          if (first?.nodeType === 3) {
+            const offset = first.data.search(/\S/);
+            if (offset >= 0) {
+              const range = doc.createRange();
+              range.setStart(first, offset);
+              range.setEnd(first, Math.min(first.length, offset + 2));
+              textLayout = [...range.getClientRects()].some(box => box.width > 0 && box.height > 0);
+            }
+          }
+          return {
+            node: diagNodeId(session, block), pos: Array.prototype.indexOf.call(body.children, block), paragraph: block.localName === 'p',
+            chars: block.textContent.length, y: Math.round(bounds.top - clip.top), h: Math.round(bounds.height),
+            display: css.display, visibility: css.visibility, opacity: css.opacity,
+            contentVisibility: css.contentVisibility, layout: !!block.getClientRects().length, textLayout,
+            transparentFill: css.webkitTextFillColor === 'rgba(0, 0, 0, 0)',
+          };
+        });
+      }
+    }
+    session.rows.push(row);
+    if (session.rows.length > diagLimit) {
+      session.rows.splice(1, 1);
+      session.dropped++;
+    }
+  }
+  function stopStreamDiag() {
+    P.clearInterval(streamDiagTimer);
+    streamDiagTimer = 0;
+    if (!streamDiag) return;
+    streamDiag.observer.disconnect();
+    streamDiag.observed = null;
+    streamDiag.chat = null;
+  }
+  function startStreamDiag() {
+    const session = {
+      start: P.performance.now(), rows: [], ids: new WeakMap(), nextId: 0,
+      active: false, observed: null, added: 0, removed: 0, removedIds: [], dropped: 0,
+    };
+    session.observer = new P.MutationObserver(records => diagMutations(session, records));
+    streamDiag = session;
+    sampleStreamDiag('start');
+    streamDiagTimer = P.setInterval(() => sampleStreamDiag('tick'), diagInterval);
+  }
+  function streamDiagText() {
+    const ua = P.navigator.userAgent;
+    const platform = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' :
+      /Windows/.test(ua) ? 'Windows' : /Macintosh/.test(ua) ? 'macOS' : 'other';
+    const browser = ua.match(/(?:EdgA?|Chrome|CriOS|Firefox|FxiOS|Version)\/\d+/g)?.at(-1) || 'other';
+    // Keep reports small enough to paste from a phone. Retain transitions and block removals first.
+    const rows = streamDiag.rows.slice();
+    const sizes = rows.map(row => JSON.stringify(row).length + 1);
+    let size = sizes.reduce((sum, n) => sum + n, 0), dropped = streamDiag.dropped;
+    for (const discard of [row => row.event === 'tick' && !row.removed, () => true]) {
+      for (let i = 1; size > 60000 && i < rows.length - 1; i++) {
+        if (!rows[i] || !discard(rows[i])) continue;
+        rows[i] = null;
+        size -= sizes[i];
+        dropped++;
+      }
+    }
+    return JSON.stringify({
+      kind: 'TT-FontManager stream', schema: 1, extension: VERSION, platform, browser,
+      viewport: [P.innerWidth, P.innerHeight], pixelRatio: P.devicePixelRatio,
+      intervalMs: diagInterval, dropped, rows: rows.filter(Boolean),
+    });
+  }
+
   /* ========== 启动 ========== */
   theme(); updEnable(); updBall(); apply(); applySize(); placeBall();
   /* 扩展设置入口 */
@@ -3379,6 +3578,8 @@
     box.querySelector('#fm-ext-vt').textContent = '当前版本 v' + VERSION;
     box.querySelector('#fm-ext-sw').textContent = S.enabled ? '关闭字体管理' : '开启字体管理';
     box.querySelector('#fm-ext-ball').textContent = ballVisible() ? '关闭悬浮球' : '打开悬浮球';
+    box.querySelector('#fm-diag-start').textContent = streamDiagTimer ? '停止记录' : streamDiag ? '重新记录' : '开始记录';
+    box.querySelector('#fm-diag-copy').disabled = !streamDiag;
   };
   const extMsg = t => { const n = doc.getElementById('fm-ext-msg'); if (!n) return; n.textContent = t ? ' • ' + t : ''; clearTimeout(extMsgT); if (t && !/…$/.test(t)) extMsgT = later(() => { n.textContent = ''; }, 4000); };
   const addExtEntry = () => {
@@ -3397,8 +3598,22 @@
       + '<div style="display:flex;align-items:stretch;gap:8px">'
       + '<div id="fm-ext-ver" class="menu_button" style="margin:0;flex:1 1 auto;justify-content:flex-start;text-align:left;flex-wrap:wrap;cursor:default;pointer-events:none;background:transparent!important;box-shadow:none!important;border:1px solid var(--SmartThemeBorderColor, rgba(128,128,128,.4))!important"><span id="fm-ext-vt"></span><span id="fm-ext-msg" style="opacity:.75;white-space:pre-wrap"></span></div>'
       + '</div>'
+      + '<details><summary>流式显示诊断</summary>'
+      + '<p>复现前开始记录。出现少字后尽快复制日志。日志只包含显示状态和统计。</p>'
+      + '<div style="display:flex;flex-wrap:wrap;gap:8px">'
+      + '<button type="button" id="fm-diag-start" class="menu_button"></button>'
+      + '<button type="button" id="fm-diag-copy" class="menu_button">复制诊断日志</button>'
+      + '</div><div id="fm-diag-status" role="status"></div>'
+      + '<textarea id="fm-diag-log" aria-label="诊断日志" rows="4" style="width:100%;user-select:text;-webkit-user-select:text" readonly hidden></textarea></details>'
       + '</div></div></div>';
-    if (!doc.getElementById('fm-ext-style')) { const st = doc.createElement('style'); st.id = 'fm-ext-style'; st.textContent = '#fm-ext-settings .inline-drawer-header span,#fm-ext-settings .inline-drawer-header b{background:none!important;border:0!important;box-shadow:none!important;color:inherit!important}#fm-ext-settings .inline-drawer-header span::before,#fm-ext-settings .inline-drawer-header span::after,#fm-ext-settings .inline-drawer-header b::before,#fm-ext-settings .inline-drawer-header b::after{content:none!important;display:none!important}'; doc.head.appendChild(st); }
+    if (!doc.getElementById('fm-ext-style')) {
+      const st = doc.createElement('style');
+      st.id = 'fm-ext-style';
+      st.textContent = '#fm-ext-settings .inline-drawer-header span,#fm-ext-settings .inline-drawer-header b{background:none!important;border:0!important;box-shadow:none!important;color:inherit!important}'
+        + '#fm-ext-settings .inline-drawer-header span::before,#fm-ext-settings .inline-drawer-header span::after,#fm-ext-settings .inline-drawer-header b::before,#fm-ext-settings .inline-drawer-header b::after{content:none!important;display:none!important}'
+        + '#fm-ext-settings #fm-diag-log[hidden]{display:none!important}';
+      doc.head.appendChild(st);
+    }
     host.appendChild(box);
     box.querySelector('.inline-drawer-toggle').addEventListener('click', () => later(refreshExt, 50));
     box.querySelector('#fm-ext-sw').addEventListener('click', e => {
@@ -3414,6 +3629,43 @@
       if (panel.style.display === 'flex') render();
       refreshExt();
       extMsg(ballVisible() ? '悬浮球已打开，双击屏幕任意处可隐藏 / 显示' : '悬浮球已关闭');
+    });
+    const diagStatus = box.querySelector('#fm-diag-status'), diagLog = box.querySelector('#fm-diag-log');
+    box.querySelector('#fm-diag-start').addEventListener('click', () => {
+      if (streamDiagTimer) {
+        sampleStreamDiag('stop');
+        stopStreamDiag();
+        diagStatus.textContent = '记录已停止，可以复制日志。';
+      } else {
+        diagLog.hidden = true;
+        diagLog.value = '';
+        startStreamDiag();
+        diagStatus.textContent = '正在记录，可以返回聊天复现。';
+      }
+      refreshExt();
+    });
+    box.querySelector('#fm-diag-copy').addEventListener('click', async () => {
+      if (!streamDiag) return;
+      const session = streamDiag;
+      if (streamDiagTimer) {
+        sampleStreamDiag('copy');
+        stopStreamDiag();
+      }
+      refreshExt();
+      const report = streamDiagText();
+      try {
+        await P.navigator.clipboard.writeText(report);
+        if (streamDiag !== session) return;
+        diagLog.hidden = true;
+        diagStatus.textContent = '诊断日志已复制。';
+      } catch {
+        if (streamDiag !== session) return;
+        diagLog.value = report;
+        diagLog.hidden = false;
+        diagLog.focus();
+        diagLog.select();
+        diagStatus.textContent = '系统剪贴板不可用，可长按日志手动复制。';
+      }
     });
     refreshExt();
     return true;
@@ -3434,6 +3686,8 @@
   const cleanup = () => {
     if (stopped) return;
     stopped = true;
+    stopStreamDiag();
+    streamDiag = null;
     clearTimeout(applyT); clearTimeout(saveT); clearTimeout(toastT); clearTimeout(fontUiT); clearTimeout(wandT); clearTimeout(extT); clearTimeout(extMsgT); clearInterval(themeT); clearTimeout(inT); clearTimeout(ballTapT);
     clearSurfaces();
     for (const id of fileSources.keys()) releaseFontUrl(id);

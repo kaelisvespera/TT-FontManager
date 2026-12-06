@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.7';
+  const VERSION = '1.9.8';
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const uid = () => Math.random().toString(36).slice(2, 9);
@@ -72,7 +72,7 @@
   const CKEYS = CITEMS.map(c => c[0]);
   const STYLE_ITEMS = CITEMS.filter(c => c[0] !== 'text');
   const STYLE_KEYS = STYLE_ITEMS.map(c => c[0]);
-  const newGroup = () => ({ family: '', size: null, lineHeight: null, para: null, ls: null, weight: null, bold: false, thin: false, sys: false, sbar: false, numSys: true, sbSize: null, sbWeight: null });
+  const newGroup = () => ({ family: '', size: null, lineHeight: null, para: null, ls: null, weight: null, bold: false, thin: false, sys: false, sbar: false, numSys: true, sbFamily: '', sbSize: null, sbWeight: null });
   const newFx = () => ({ line: '', lineColor: '', lpos: '', lth: null, loff: null, lround: '', lrad: null, mark: '', markColor: '', grad: '', markColor2: '', round: '', rad: null, mwrap: false });
   const newCx = () => ({ family: '', size: null, weight: null, bold: false, thin: false });
   const UD = { fs: 13, pw: 330, ph: 520, ballTr: 0, ballSize: 44, ballIconSize: 50, panelTr: 0 };
@@ -137,6 +137,7 @@
   const PRE_MAP = Object.fromEntries(PRE.map(p => [p[0], p]));
   const OLD_KEYS = ['sys', 'serif', 'mono', 'pingfang', 'song', 'kai', 'hei', 'fang', 'round'];
   const fixVal = v => { const m = /^p:(\d+)$/.exec(v || ''); return m ? 'p:' + (OLD_KEYS[+m[1]] || 'sys') : (v || ''); };
+  const statusFontValue = value => typeof value === 'string' && /^[pf]:/.test(value) ? fixVal(value) : '';
 
   /* ========== 预览文字（默认：雨季不再来） ========== */
   const LANGS = [['zh', '简体'], ['tc', '繁體'], ['en', 'English'], ['ja', '日本語'], ['ko', '한국어'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['it', 'Italiano'], ['pt', 'Português'], ['ru', 'Русский'], ['tr', 'Türkçe'], ['vi', 'Tiếng Việt'], ['th', 'ไทย'], ['id', 'Indonesia'], ['ar', 'العربية'], ['pl', 'Polski'], ['nl', 'Nederlands'], ['sv', 'Svenska'], ['el', 'Ελληνικά'], ['hi', 'हिन्दी'], ['num', '数字']];
@@ -257,6 +258,7 @@
     if (!TCODE[s.pv.tgt]) s.pv.tgt = 'en';
     if (typeof s.pv.custom !== 'string') s.pv.custom = '';
     for (const k of GROUPS) { s.g[k].family = fixVal(s.g[k].family); s.g[k].bold = !!s.g[k].bold; s.g[k].thin = !!s.g[k].thin && !s.g[k].bold; s.g[k].sys = !!s.g[k].sys; s.g[k].sbar = !!s.g[k].sbar; s.g[k].numSys = s.g[k].numSys !== false; for (const p of ['sbSize', 'sbWeight']) { const v = s.g[k][p]; s.g[k][p] = (typeof v === 'number' && isFinite(v)) ? v : null; } }
+    for (const k of GROUPS) s.g[k].sbFamily = statusFontValue(s.g[k].sbFamily);
     for (const k of STYLE_KEYS) {
       const f = s.fx[k], pick = (v, arr) => arr.includes(v) ? v : '', num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
       f.line = pick(f.line, ['', 'none', 'solid', 'double', 'wavy', 'dashed', 'ddash', 'dotted', 'ddot', 'dotmark', 'box', 'dbox']); f.lround = pick(f.lround, ['', 'sq', 'rd']); f.lrad = num(f.lrad); f.lpos = pick(f.lpos, ['', 'under', 'over', 'through', 'both']);
@@ -503,7 +505,7 @@
     const u = new Set(), add = v => { v = String(v || ''); if (v.startsWith('f:')) u.add(v.slice(2)); else if (v.startsWith('p:')) u.add('bi-' + v.slice(2)); };
     if (S.enabled) {
       const E = EF || S;
-      GROUPS.forEach(k => add(E.g[k].family));
+      GROUPS.forEach(k => { add(E.g[k].family); add(E.g[k].sbFamily); });
       CKEYS.forEach(k => add(E.cx[k].family));
     }
     add(S.ui.pf);
@@ -612,6 +614,7 @@
       if (g.sys) o.family = SYSV;
       if (g.numSys === false) o.numSys = false;
       for (const k of ['size', 'lineHeight', 'para', 'ls', 'weight']) if (g[k] != null) o[k] = g[k];
+      if (g.sbFamily) o.sbFamily = g.sbFamily;
       if (g.bold || g.thin) { o.bold = !!g.bold; o.thin = !!g.thin; }
     }
     return o;
@@ -735,9 +738,10 @@
     return { g, cx, colors: Object.assign(Object.fromEntries(CKEYS.map(k => [k, ''])), d.colors), fx, eye: !!d.eye, src: { label: lab, cancel } };
   }
   const ovBanner = () => { const e = EF; if (!e || !e.src) return ''; return `<div class="fm-card"><div class="fm-prw"><span class="fm-pl">正在使用${esc(e.src.label)}</span>${e.src.cancel ? `<button class="fm-mini" data-act="${e.src.cancel}">取消</button>` : ''}</div></div>`; };
-  let FAMS = {}, VALS = {}, EF = null;
+  let FAMS = {}, STATUS_FAMS = {}, VALS = {}, EF = null;
+  const statusFamilyFor = chain => STATUS_FAMS[chain.find(scope => STATUS_FAMS[scope])] || '';
   function buildCSS() {
-    FAMS = {}; VALS = {};
+    FAMS = {}; STATUS_FAMS = {}; VALS = {};
     EF = effState();
     const extra = extraStatusSelector();
     SBS = SBAR + extra;
@@ -817,8 +821,19 @@
     if (TX.size != null) css += `${T}{--mainFontSize:${TX.size}px!important}\n`;
     if (ownS(G.user)) css += grp(uM, `${R} #chat .mes[is_user="true"] .mes_text`, { sbar: G.user.sbar, textBase: true });
     if (ownS(G.char)) css += grp(cM, `${R} #chat .mes:not([is_user="true"]) .mes_text`, { sbar: G.char.sbar, textBase: true });
-    /* 状态栏自己的字号 / 粗细：默认不跟随，填了才单独生效 */
-    const sbs = (key, base) => { const g = G[key], d = []; if (g.sbSize != null) d.push(`font-size:${g.sbSize}px`); if (g.sbWeight != null) d.push(...weightDecls(g.sbWeight)); return d.length ? `${base} :is(${styleStatus})${X},${base} :is(${styleStatus}) :where(*)${X}{${wrap(d)}}\n` : ''; };
+    const sbs = (key, base) => {
+      const g = G[key], d = [], root = `${base} :is(${styleStatus})`;
+      if (g.sbSize != null) d.push(`font-size:${g.sbSize}px`);
+      if (g.sbWeight != null) d.push(...weightDecls(g.sbWeight));
+      let rules = d.length ? `${root}${X},${root} :where(*)${X}{${wrap(d)}}\n` : '';
+      const family = withLang(resolveFamily(statusFontValue(g.sbFamily)));
+      if (family) {
+        STATUS_FAMS[key] = family;
+        const text = X + FONT_TEXT;
+        rules += `${root}${text},${root} :where(*)${text}{${wrap([`font-family:${family}`])}}\n`;
+      }
+      return rules;
+    };
     css += sbs('global', `${R} body`) + sbs('chat', `${R} #chat`) + sbs('text', `${R} #chat .mes_text`) + sbs('user', `${R} #chat .mes[is_user="true"]`) + sbs('char', `${R} #chat .mes:not([is_user="true"])`);
     let C = EF.colors;
     if (S.colorFollow) { const A = autoColors(); if (A) { C = Object.assign({}, A); for (const k of CKEYS) if (EF.colors[k]) C[k] = EF.colors[k]; } }
@@ -888,6 +903,7 @@
     refreshFrameFonts();
     scanInline = true;
     inSoon();
+    recordDisplayDiag('settings');
   }
   let applyT = 0;
   const applySoon = () => { clearTimeout(applyT); applyT = later(() => { applyT = 0; apply(); }, 320); };
@@ -906,8 +922,10 @@
     if (isSb(el)) {
       key = ch.find(k => g0[k].sbar);
       const ks = ch.find(k => g0[k].sbSize != null), kw = ch.find(k => g0[k].sbWeight != null);
-      if (!key && !ks && !kw) return null;
+      const sf = statusFamilyFor(ch);
+      if (!key && !ks && !kw && !sf) return null;
       sbv = {}; if (ks) sbv['font-size'] = g0[ks].sbSize + 'px'; if (kw) sbv['font-weight'] = String(g0[kw].sbWeight);
+      if (sf && !target.closest(CODE)) sbv['font-family'] = sf;
     }
     const v = {};
     if (key) {
@@ -986,7 +1004,7 @@
   let fontRevision = 0, frameFaces = '', stopped = false;
   async function refreshFrameFonts() {
     const revision = ++fontRevision;
-    const families = S.enabled ? [...Object.values(FAMS), ...Object.values(EF.cx).map(x => resolveFamily(x.family))].join(',') : '';
+    const families = S.enabled ? [...Object.values(FAMS), ...Object.values(STATUS_FAMS), ...Object.values(EF.cx).map(x => resolveFamily(x.family))].join(',') : '';
     const entries = [...S.fonts, ...BI.values()].filter(e => famOf(e).some(n => families.includes(`"${n}"`)));
     const css = (await Promise.all(entries.map(fontCssFor))).join('\n');
     if (stopped || revision !== fontRevision || css === frameFaces) return;
@@ -1208,7 +1226,8 @@
     let css = props ? `${where}{${props}}` : '';
     if (fam) css += `${where}${FONT_TEXT}{font-family:${fam}!important}`;
     const chain = chainOf(anchor);
-    if (S.enabled && chain.includes('text') && (!isSb(anchor) || EF.g.text.sbar)) {
+    const status = isSb(anchor);
+    if (S.enabled && chain.includes('text') && (!status || (EF.g.text.sbar && !statusFamilyFor(chain)))) {
       for (const [group, tags] of Object.entries(CEL)) {
         const custom = withLang(resolveFamily(EF.cx[group].family));
         if (custom) css += `${where}:is(${tags.join(',')},:is(${tags.join(',')}) *){font-family:${custom}!important}`;
@@ -1752,10 +1771,10 @@
       return derive(toHex(o), toHex(fgV));
     } catch (e) { return null; }
   }
-  function themeVars() {
+  function themeVars(followed) {
     const m = S.ui.bg; let v;
     if (m === 'custom') v = derive(S.ui.custom, lum(S.ui.custom) > 0.55 ? '#18181b' : '#f2f2f3');
-    else if (m === 'follow') v = followVars() || { ...THEMES.gray };
+    else if (m === 'follow') v = { ...((followed === undefined ? followVars() : followed) || THEMES.gray) };
     else v = { ...(THEMES[m] || THEMES.gray) };
     const fc = parseC(S.ui.fc);
     if (S.ui.fc && fc) { v.fg = toHex(fc); v.sub = toHex(mixA(parseC(v.bg), fc, 0.62)); }
@@ -1766,15 +1785,17 @@
     return v;
   }
   /* 悬浮球配色：跟随酒馆时按当前美化自动取色，否则用自己选的颜色（默认白色） */
-  function ballCols() {
+  function ballCols(followed) {
     let bbg = '', bfg = '';
-    if (S.ui.ballFollow) { const fv = followVars(); if (fv) { bbg = fv.bg; bfg = fv.fg; } }
+    if (S.ui.ballFollow) {
+      const palette = followed === undefined ? followVars() : followed;
+      if (palette) { bbg = palette.bg; bfg = palette.fg; }
+    }
     if (!bbg) { const c = parseC(S.ui.ballColor) || [255, 255, 255, 1]; bbg = toHex(c); bfg = lumA(c) > 0.55 ? '#18181b' : '#ffffff'; }
     const ic = parseC(S.ui.ballIconColor), B = parseC(bbg), F = parseC(bfg);
     return { bg: bbg, fg: bfg, icon: ic ? toHex(ic) : bfg, ring: toHex(mixA(B, F, 0.1)), on: lum(bbg) > 0.55 ? '#18181b' : '#ffffff', off: toHex(mixA(B, F, 0.25)) };
   }
-  function theme() {
-    const v = themeVars();
+  function paintPanelTheme(v) {
     for (const k in v) panel.style.setProperty('--' + k, v[k]);
     { const Bc = parseC(v.bg), Fc = parseC(v.fld), Lc = parseC(v.line);
       if (Bc && Fc && Lc) {
@@ -1782,16 +1803,75 @@
         panel.style.setProperty('--selln', toHex(mixA(Lc, Bc, 0.45)));
       } }
     { const pfv = resolveFamily(S.ui.pf); if (pfv) panel.style.setProperty('--pff', pfv); else panel.style.removeProperty('--pff'); }
-    const bc = ballCols(), bcl = parseC(S.ui.ballBorderColor), dcl = parseC(S.ui.ballDot), dof = parseC(S.ui.ballDotOff);
+    const dn = SR.querySelector('[data-act="daynight"]');
+    if (dn) dn.innerHTML = lum(v.bg) < 0.5 ? IC.sun : IC.moon;
+  }
+  function paintBallTheme(bc) {
+    const bcl = parseC(S.ui.ballBorderColor), dcl = parseC(S.ui.ballDot), dof = parseC(S.ui.ballDotOff);
     btn.style.setProperty('--bbg', bc.bg); btn.style.setProperty('--bfg', bc.fg); btn.style.setProperty('--bic', bc.icon);
     btn.style.setProperty('--bring', bcl ? toHex(bcl) : bc.ring);
     btn.style.setProperty('--bon', dcl ? toHex(dcl) : bc.on);
     btn.style.setProperty('--boff', dof ? toHex(dof) : bc.off);
     { const dbc = parseC(S.ui.ballDotBorderColor); if (dbc) btn.style.setProperty('--bdb', toHex(dbc)); else btn.style.removeProperty('--bdb'); }
-    const dn = SR.querySelector('[data-act="daynight"]');
-    if (dn) dn.innerHTML = lum(v.bg) < 0.5 ? IC.sun : IC.moon;
+  }
+  const followsHostTheme = () => S.ui.bg === 'follow' || S.ui.ballFollow;
+  function theme() {
+    const palette = followsHostTheme() ? followVars() : undefined;
+    paintPanelTheme(themeVars(palette));
+    paintBallTheme(ballCols(palette));
+    watchHostPalette();
+    recordDisplayDiag('settings');
   }
   const isDark = () => lum(themeVars().bg) < 0.5;
+
+  const themeScheme = P.matchMedia?.('(prefers-color-scheme: dark)');
+  const hostColorProps = ['--SmartThemeBodyColor', '--SmartThemeBlurTintColor', '--SmartThemeChatTintColor', '--SmartThemeBorderColor', '--SmartThemeUserMesBlurTintColor', '--SmartThemeBotMesBlurTintColor'];
+  const hostColorKey = () => hostColorProps.map(name => doc.documentElement.style.getPropertyValue(name)).join('|');
+  let themeFrame = 0, hostPaletteObserver = null, paletteStyle = null, paletteKey = '';
+  function watchHostPalette() {
+    if (!followsHostTheme()) {
+      hostPaletteObserver?.disconnect();
+      hostPaletteObserver = null;
+      paletteStyle = null;
+      return;
+    }
+    const style = doc.getElementById('custom-style');
+    if (hostPaletteObserver && style === paletteStyle) return;
+    if (!hostPaletteObserver) {
+      hostPaletteObserver = new P.MutationObserver(records => {
+        const next = hostColorKey();
+        if (next !== paletteKey || records.some(record => record.target !== doc.documentElement)) {
+          paletteKey = next;
+          queueHostPalette('theme-colors');
+        }
+      });
+    }
+    hostPaletteObserver.disconnect();
+    paletteStyle = style;
+    paletteKey = hostColorKey();
+    hostPaletteObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['style'] });
+    if (style) hostPaletteObserver.observe(style, { childList: true, subtree: true, characterData: true });
+  }
+  function queueHostPalette(reason) {
+    if (themeFrame || doc.hidden || !followsHostTheme()) return;
+    themeFrame = P.requestAnimationFrame(() => {
+      themeFrame = 0;
+      if (stopped || doc.hidden || !followsHostTheme()) return;
+      watchHostPalette();
+      const palette = followVars();
+      if (S.ui.bg === 'follow') {
+        const v = themeVars(palette);
+        if (v.bg !== panel.style.getPropertyValue('--bg') || v.fg !== panel.style.getPropertyValue('--fg')) paintPanelTheme(v);
+      }
+      if (S.ui.ballFollow) {
+        const v = ballCols(palette);
+        if (v.bg !== btn.style.getPropertyValue('--bbg') || v.fg !== btn.style.getPropertyValue('--bfg')) paintBallTheme(v);
+      }
+      recordDisplayDiag(reason);
+    });
+  }
+  const onHostScheme = () => queueHostPalette('system-scheme');
+  const onHostResume = () => queueHostPalette('foreground');
 
   /* ========== DOM ========== */
   const btn = doc.createElement('button'); btn.id = 'fm-btn'; btn.type = 'button'; btn.setAttribute('aria-label', NAME);
@@ -1871,7 +1951,7 @@
   function hasScopeChanges(key) {
     const g = S.g[key];
     return !!(g.family || g.sys || g.bold || g.thin || g.sbar !== (key === 'global') ||
-      g.numSys === false || g.sbSize != null || g.sbWeight != null || PARAMS.some(([p]) => g[p] != null) ||
+      g.numSys === false || g.sbFamily || g.sbSize != null || g.sbWeight != null || PARAMS.some(([p]) => g[p] != null) ||
       (key === 'text' && S.eye) || (key === 'global' && (S.useThemeInitialStyles || !S.preservePluginFonts || S.extraPluginPanels)));
   }
   function typographyField(key, [p, label, unit], inherited, locked = false) {
@@ -1897,6 +1977,8 @@
     const inherited = parentTypography(key);
     const font = g.sys ? SYSV : g.family;
     const fontText = font ? fontName(font) : inherited.family ? `继承 · ${fontName(inherited.family)}` : isGlobal ? '跟随酒馆' : '跟随上级';
+    const statusFont = g.sbFamily || inherited.sbFamily;
+    const statusFontText = g.sbFamily ? fontName(g.sbFamily) : statusFont ? `继承 · ${fontName(statusFont)}` : '跟随状态栏设置';
     const eye = key === 'text' && S.eye;
     const toggle = (act, label, on) => `<div class="fm-prw"><span class="fm-pl">${label}</span>${swH(act, on, label)}</div>`;
     const advanced = `<details class="fm-advanced" data-typography="${key}"${openTypography.has(key) ? ' open' : ''}>
@@ -1910,7 +1992,9 @@
         ${isGlobal ? `<div class="fm-card">${toggle('themeInitials', '沿用主题首字和首行', S.useThemeInitialStyles)}
           <div class="fm-sub">减少流式回复时的样式计算。主题可单独设置首字、首行的字体、字号和字重。</div></div>` : ''}
         <div class="fm-card">${toggle('gsbar', '状态栏跟随此范围', g.sbar)}
-          <div class="fm-sub">也应用到同源前端卡</div>
+          <button type="button" class="fm-sel fm-layout-setting" data-act="pick" data-sb="${key}" aria-label="状态栏字体，${esc(statusFontText)}"><span class="fl">状态栏字体</span>
+            <span class="fp" style="font-family:${fam1(statusFont)}" title="${esc(statusFontText)}">${esc(statusFontText)}</span>${IC.chevR}</button>
+          <div class="fm-sub">单独选择的字体优先应用，也适用于同源前端卡。</div>
           ${typographyField(key, ['sbSize', '状态栏字号', 'px'], inherited.sbSize)}
           ${typographyField(key, ['sbWeight', '状态栏粗细', ''], inherited.sbWeight)}
           ${isGlobal ? `<div class="fm-prw"><input type="text" id="fm-sbsel" aria-label="自定义状态栏选择器" placeholder="状态栏选择器（选填）" value="${esc(S.sbarSel)}" autocomplete="off" spellcheck="false"></div>` : ''}
@@ -2118,7 +2202,10 @@
   const snapNow = () => JSON.parse(JSON.stringify({ g: S.g, cx: S.cx, colors: S.colors, fx: S.fx, eye: S.eye }));
   function applyRecipe(d) {
     d = d || {};
-    for (const k of GROUPS) S.g[k] = Object.assign(newGroup(), d.g && d.g[k]);
+    for (const k of GROUPS) {
+      S.g[k] = Object.assign(newGroup(), d.g && d.g[k]);
+      S.g[k].sbFamily = statusFontValue(S.g[k].sbFamily);
+    }
     for (const k of CKEYS) S.cx[k] = Object.assign(newCx(), d.cx && d.cx[k]);
     S.colors = Object.assign(Object.fromEntries(CKEYS.map(k => [k, ''])), d.colors);
     for (const k of STYLE_KEYS) S.fx[k] = Object.assign(newFx(), d.fx && d.fx[k]);
@@ -2293,7 +2380,14 @@
   function removeFont(e) {
     unmount(e); if (e.kind === 'file') idbDel(e.id).catch(() => {});
     S.fonts = S.fonts.filter(f => f.id !== e.id);
-    for (const k of GROUPS) if (S.g[k].family === 'f:' + e.id) S.g[k].family = '';
+    for (const k of GROUPS) {
+      if (S.g[k].family === 'f:' + e.id) S.g[k].family = '';
+      if (S.g[k].sbFamily === 'f:' + e.id) S.g[k].sbFamily = '';
+      for (const recipe of S.recipes) {
+        const group = recipe.data?.g?.[k];
+        if (group?.sbFamily === 'f:' + e.id) group.sbFamily = '';
+      }
+    }
     for (const k of CKEYS) if (S.cx[k].family === 'f:' + e.id) S.cx[k].family = '';
     for (const k in S.bind) if (S.bind[k] === 'f:' + e.id) delete S.bind[k];
     if (S.ui.pf === 'f:' + e.id) S.ui.pf = '';
@@ -2356,7 +2450,7 @@
         blob = await packBlob({ fmType: 'pie-fm', kind: 'all', version: 1, state: st }, S.fonts, true, prog); name = fname('全部');
       } else {
         const refs = new Set();
-        [...GROUPS.map(k => S.g[k].family), ...CKEYS.map(k => S.cx[k].family)].forEach(v => { if (v && v.startsWith('f:')) refs.add(v.slice(2)); });
+        [...GROUPS.flatMap(k => [S.g[k].family, S.g[k].sbFamily]), ...CKEYS.map(k => S.cx[k].family)].forEach(v => { if (v && v.startsWith('f:')) refs.add(v.slice(2)); });
         const used = S.fonts.filter(f => refs.has(f.id));
         blob = await packBlob({ fmType: 'pie-fm', kind: 'recipe', version: 1, recipe: JSON.parse(JSON.stringify({ g: S.g, cx: S.cx, colors: S.colors, fx: S.fx, eye: S.eye })) }, used, false, prog); name = fname('配方');
       }
@@ -2372,7 +2466,12 @@
   }
   async function doImportRecipe(j) {
     const r = j.recipe || {};
-    for (const k of GROUPS) Object.assign(S.g[k], r.g && r.g[k]);
+    for (const k of GROUPS) {
+      const group = r.g?.[k];
+      if (!group) continue;
+      Object.assign(S.g[k], group);
+      S.g[k].sbFamily = statusFontValue(group.sbFamily);
+    }
     for (const k of CKEYS) Object.assign(S.cx[k], r.cx && r.cx[k]);
     Object.assign(S.colors, r.colors); S.eye = !!r.eye;
     for (const k of STYLE_KEYS) Object.assign(S.fx[k], r.fx && r.fx[k]);
@@ -2442,9 +2541,34 @@
     /* ----- 选择字体 ----- */
   const presetItems = () => visiblePresets().map(p => ({ val: 'p:' + p[0], name: p[1], css: preFam(p[0]) }));
   const mineItems = () => S.fonts.map(f => ({ val: 'f:' + f.id, name: f.name, css: resolveFamily('f:' + f.id), cat: f.cat || '' }));
-  const tgGet = t => t.t === 'l' ? (S.lang[t.k] || '') : t.t === 'b' ? (String(S.bind[t.k] || '').startsWith('font:') ? S.bind[t.k].slice(5) : '') : t.t === 'u' ? (S.ui[t.k] || '') : t.t === 'c' ? S.cx[t.k].family : S.g[t.k].sys ? SYSV : S.g[t.k].family;
-  const tgSet = (t, v) => { if (t.t === 'l') { if (v) S.lang[t.k] = v; else delete S.lang[t.k]; } else if (t.t === 'b') { if (v) S.bind[t.k] = 'font:' + v; else delete S.bind[t.k]; } else if (t.t === 'u') S.ui[t.k] = v; else if (t.t === 'c') S.cx[t.k].family = v; else S.g[t.k].family = v; };
-  const tgName = t => t.t === 'l' ? ((FLANGS.find(l => l[0] === t.k) || [])[1] || '') + '字体' : t.t === 'b' ? t.k : t.t === 'u' ? '面板字体' : t.t === 'c' ? ((CITEMS.find(c => c[0] === t.k) || [])[1] || '') : GNAME[t.k];
+  function tgGet({ t, k }) {
+    if (t === 'l') return S.lang[k] || '';
+    if (t === 'b') return String(S.bind[k] || '').startsWith('font:') ? S.bind[k].slice(5) : '';
+    if (t === 'u') return S.ui[k] || '';
+    if (t === 'c') return S.cx[k].family;
+    if (t === 'sb') return S.g[k].sbFamily;
+    return S.g[k].sys ? SYSV : S.g[k].family;
+  }
+  function tgSet({ t, k }, value) {
+    if (t === 'l') { if (value) S.lang[k] = value; else delete S.lang[k]; }
+    else if (t === 'b') { if (value) S.bind[k] = 'font:' + value; else delete S.bind[k]; }
+    else if (t === 'u') S.ui[k] = value;
+    else if (t === 'c') S.cx[k].family = value;
+    else if (t === 'sb') S.g[k].sbFamily = statusFontValue(value);
+    else S.g[k].family = value;
+  }
+  function tgName({ t, k }) {
+    if (t === 'l') return (FLANGS.find(l => l[0] === k)?.[1] || '') + '字体';
+    if (t === 'b') return k;
+    if (t === 'u') return '面板字体';
+    if (t === 'c') return CITEMS.find(c => c[0] === k)?.[1] || '';
+    if (t === 'sb') return GNAME[k] + ' · 状态栏字体';
+    return GNAME[k];
+  }
+  function focusLayoutFont({ t, k }) {
+    if (t === 'g') $(`.fm-layout-setting[data-g="${k}"]`)?.focus();
+    if (t === 'sb') $(`.fm-layout-setting[data-sb="${k}"]`)?.focus();
+  }
   function fiHTML(it, isCur) {
     const open = S.pv.pAll || pvOpen.has(it.val);
     let eid = '';
@@ -2753,11 +2877,15 @@
       render(true);
       $(`[data-act="scope"][data-v="${scope}"]`)?.focus();
     }
-    else if (a === 'pick') { pick = t.dataset.l ? { t: 'l', k: t.dataset.l } : t.dataset.u ? { t: 'u', k: t.dataset.u } : t.dataset.c ? { t: 'c', k: t.dataset.c } : { t: 'g', k: t.dataset.g }; q = ''; pickRet = body.scrollTop; render(true); }
+    else if (a === 'pick') {
+      const kind = ['sb', 'l', 'u', 'c', 'g'].find(key => t.dataset[key]);
+      pick = { t: kind, k: t.dataset[kind] };
+      q = ''; pickRet = body.scrollTop; render(true);
+    }
     else if (a === 'pkback') {
-      const scope = pick.t === 'g' ? pick.k : null;
+      const target = pick;
       pick = null; render(); body.scrollTop = pickRet;
-      if (scope) $(`.fm-layout-setting[data-g="${scope}"]`)?.focus();
+      focusLayoutFont(target);
     }
     else if (a === 'pkreset') {
       tgSet(pick, '');
@@ -2768,9 +2896,10 @@
       const isU = pick.t === 'u', pk = pick, val = t.dataset.val;
       const go = () => {
         tgSet(pk, val);
-        if (pk.t === 'g') { S.g[pk.k].sys = false; pick = null; }
+        if (pk.t === 'g') S.g[pk.k].sys = false;
+        if (pk.t === 'g' || pk.t === 'sb') pick = null;
         apply(); if (isU) theme(); save(); render();
-        if (pk.t === 'g') { body.scrollTop = pickRet; $('.fm-layout-setting')?.focus(); }
+        if (!pick) { body.scrollTop = pickRet; focusLayoutFont(pk); }
       };
       if (pk.t === 'b' && S.bind[pk.k] && S.bind[pk.k] !== 'font:' + val) ask('更换绑定', '是否确认更换绑定？', '确认', false, go); else go();
     }
@@ -3372,6 +3501,33 @@
   /* Anonymous, opt-in snapshots of the current reply. No chat text is retained. */
   const diagInterval = 250, diagLimit = 120, diagTailMs = 1250;
   let streamDiag = null, streamDiagTimer = 0;
+  function recordDisplayDiag(event, force = false) {
+    if (!streamDiag || (!streamDiagTimer && !force)) return;
+    const color = (el, property) => {
+      const value = el.style.getPropertyValue(property);
+      return isHex6(value) ? value : null;
+    };
+    const state = {
+      enabled: S.enabled,
+      statusFonts: GROUPS.filter(scope => EF?.g[scope].sbFamily).map(scope => {
+        const font = langEntry(EF.g[scope].sbFamily);
+        const source = font && (isBI(font) ? 'preset' : font.kind);
+        return {
+          scope, source: ['file', 'url', 'css', 'html', 'preset'].includes(source) ? source : 'unknown',
+          ready: Boolean(font && (faces.has(font.id) || loaded.has(font.id) && !errs.has(font.id))),
+          rule: Boolean(STATUS_FAMS[scope]),
+        };
+      }),
+      panelFollow: S.ui.bg === 'follow', ballFollow: Boolean(S.ui.ballFollow),
+      systemDark: themeScheme?.matches ?? null,
+      panelBg: color(panel, '--bg'), ballBg: color(btn, '--bbg'),
+    };
+    const key = JSON.stringify(state);
+    if (event === 'settings' && key === streamDiag.displayKey) return;
+    streamDiag.displayKey = key;
+    streamDiag.display.push({ ms: Math.round(P.performance.now() - streamDiag.start), event, ...state });
+    if (streamDiag.display.length > 12) streamDiag.display.splice(1, 1);
+  }
   function diagNodeId(session, node) {
     if (!session.ids.has(node)) session.ids.set(node, ++session.nextId);
     return session.ids.get(node);
@@ -3545,6 +3701,7 @@
     }
   }
   function stopStreamDiag() {
+    if (streamDiagTimer) recordDisplayDiag('stop');
     P.clearInterval(streamDiagTimer);
     streamDiagTimer = 0;
     if (!streamDiag) return;
@@ -3557,7 +3714,7 @@
   }
   function startStreamDiag() {
     const session = {
-      start: P.performance.now(), rows: [], ids: new WeakMap(), nextId: 0,
+      start: P.performance.now(), rows: [], display: [], ids: new WeakMap(), nextId: 0,
       generating: false, swiping: false, tailUntil: 0, frame: 0,
       observed: null, added: 0, removed: 0, removedIds: [], dropped: 0,
     };
@@ -3577,6 +3734,7 @@
     session.lifecycle.observe(doc.body, { attributes: true, attributeFilter: ['data-generating', 'data-swiping'] });
     for (const name of ['touchmove', 'wheel']) doc.addEventListener(name, session.onGesture, { capture: true, passive: true });
     streamDiag = session;
+    recordDisplayDiag('start', true);
     sampleStreamDiag('start');
     streamDiagTimer = P.setInterval(() => sampleStreamDiag('tick'), diagInterval);
   }
@@ -3586,11 +3744,12 @@
       /Windows/.test(ua) ? 'Windows' : /Macintosh/.test(ua) ? 'macOS' : 'other';
     const browser = ua.match(/(?:EdgA?|Chrome|CriOS|Firefox|FxiOS|Version)\/\d+/g)?.at(-1) || 'other';
     // Keep reports small enough to paste from a phone. Retain transitions and block removals first.
-    const rows = streamDiag.rows.slice();
+    const rows = streamDiag.rows.slice(), display = streamDiag.display;
+    const budget = 60000 - JSON.stringify(display).length;
     const sizes = rows.map(row => JSON.stringify(row).length + 1);
     let size = sizes.reduce((sum, n) => sum + n, 0), dropped = streamDiag.dropped;
     for (const discard of [row => row.event === 'tick' && !row.removed, () => true]) {
-      for (let i = 1; size > 60000 && i < rows.length - 1; i++) {
+      for (let i = 1; size > budget && i < rows.length - 1; i++) {
         if (!rows[i] || !discard(rows[i])) continue;
         rows[i] = null;
         size -= sizes[i];
@@ -3600,12 +3759,16 @@
     return JSON.stringify({
       kind: 'TT-FontManager stream', schema: 2, extension: VERSION, platform, browser,
       viewport: [P.innerWidth, P.innerHeight], pixelRatio: P.devicePixelRatio,
-      intervalMs: diagInterval, dropped, rows: rows.filter(Boolean),
+      intervalMs: diagInterval, dropped, display, rows: rows.filter(Boolean),
     });
   }
 
   /* ========== 启动 ========== */
   theme(); updEnable(); updBall(); apply(); applySize(); placeBall();
+  themeScheme?.addEventListener?.('change', onHostScheme);
+  doc.addEventListener('visibilitychange', onHostResume);
+  P.addEventListener('pageshow', onHostResume);
+  P.addEventListener('focus', onHostResume);
   /* 扩展设置入口 */
   let extT = 0, extMsgT = 0, extTry = 0;
   const ballVisible = () => !!(S.ui.ball && !S.ui.ballHidden);
@@ -3634,8 +3797,11 @@
       + '<div style="display:flex;align-items:stretch;gap:8px">'
       + '<div id="fm-ext-ver" class="menu_button" style="margin:0;flex:1 1 auto;justify-content:flex-start;text-align:left;flex-wrap:wrap;cursor:default;pointer-events:none;background:transparent!important;box-shadow:none!important;border:1px solid var(--SmartThemeBorderColor, rgba(128,128,128,.4))!important"><span id="fm-ext-vt"></span><span id="fm-ext-msg" style="opacity:.75;white-space:pre-wrap"></span></div>'
       + '</div>'
+      + '<details><summary>版本更新说明</summary>'
+      + '<strong>v1.9.8</strong><ul><li>状态栏可以单独选字体，支持同源前端卡。</li><li>面板和悬浮球的「跟随酒馆」配色会随深浅切换更新。</li><li>诊断日志增加状态栏字体和面板配色状态。</li></ul>'
+      + '<strong>v1.9.7</strong><ul><li>诊断区分流式生成和切换已有回复，补录结束后的短暂变化。</li><li>日志标记最近的滚动手势和界面遮挡。</li></ul></details>'
       + '<details><summary>流式显示诊断</summary>'
-      + '<p>复现前开始记录。出现少字后尽快复制日志。日志只包含显示状态和统计。</p>'
+      + '<p>复现前开始记录。遇到流式少字、状态栏字体或面板配色问题后，可复制日志。日志只包含显示状态和统计。</p>'
       + '<div style="display:flex;flex-wrap:wrap;gap:8px">'
       + '<button type="button" id="fm-diag-start" class="menu_button"></button>'
       + '<button type="button" id="fm-diag-copy" class="menu_button">复制诊断日志</button>'
@@ -3724,6 +3890,12 @@
     stopped = true;
     stopStreamDiag();
     streamDiag = null;
+    hostPaletteObserver?.disconnect();
+    if (themeFrame) P.cancelAnimationFrame(themeFrame);
+    themeScheme?.removeEventListener?.('change', onHostScheme);
+    doc.removeEventListener('visibilitychange', onHostResume);
+    P.removeEventListener('pageshow', onHostResume);
+    P.removeEventListener('focus', onHostResume);
     clearTimeout(applyT); clearTimeout(saveT); clearTimeout(toastT); clearTimeout(fontUiT); clearTimeout(wandT); clearTimeout(extT); clearTimeout(extMsgT); clearInterval(themeT); clearTimeout(inT); clearTimeout(ballTapT);
     clearSurfaces();
     for (const id of fileSources.keys()) releaseFontUrl(id);

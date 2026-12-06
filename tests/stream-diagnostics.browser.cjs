@@ -12,14 +12,20 @@ test('records distinct swipe/generation and visible post-run samples without cha
     await page.goto('http://font-fixture.invalid');
     await page.evaluate(() => {
       document.querySelector('.mes_text').innerHTML = '<p>private-marker-not-in-log</p>'.repeat(12);
+      localStorage.setItem('fm_zijing_v2', JSON.stringify({
+        g: { global: { sbFamily: 'f:private-font-id' } },
+        fonts: [{ id: 'private-font-id', name: 'private-font-name', kind: 'css',
+          fams: ['DiagnosticStatusFace'], styles: ['@font-face{font-family:DiagnosticStatusFace;src:local("Arial")}'] }],
+      }));
       Object.defineProperty(navigator, 'clipboard', { value: { writeText() { throw Error('synthetic denial'); } } });
       Object.defineProperty(document, 'hidden', { value: false });
     });
     await page.addScriptTag({ content: fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8') });
     await page.evaluate(() => {
       const box = document.querySelector('#fm-ext-settings');
-      box.querySelector('details').open = true;
-      box.querySelector('#fm-diag-start').click();
+      const start = box.querySelector('#fm-diag-start');
+      start.closest('details').open = true;
+      start.click();
     });
     const transition = (key, value) => page.evaluate(async ([key, value]) => {
       document.body.dataset[key] = value;
@@ -49,6 +55,14 @@ test('records distinct swipe/generation and visible post-run samples without cha
     assert.equal(report.rows.at(-1).event, 'copy');
     assert.equal(report.rows.at(-1).chat.overlay, 'dialog');
     assert.ok(report.rows.some(row => row.chat?.center === 'reply'));
+    assert.equal(report.display[0].event, 'start');
+    const display = report.display.at(-1);
+    assert.equal(display.event, 'stop');
+    assert.deepEqual(display.statusFonts, [{ scope: 'global', source: 'css', ready: true, rule: true }]);
+    assert.match(display.panelBg, /^#[\da-f]{6}$/i);
+    assert.match(display.ballBg, /^#[\da-f]{6}$/i);
     assert.ok(!raw.includes('private-marker-not-in-log'));
+    assert.ok(!raw.includes('private-font-'));
+    assert.ok(!raw.includes('DiagnosticStatusFace'));
   } finally { await browser.close(); }
 });

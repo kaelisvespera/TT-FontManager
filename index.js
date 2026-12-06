@@ -10,7 +10,8 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.8';
+  const VERSION = '1.9.9';
+  let streamDiag = null;
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const uid = () => Math.random().toString(36).slice(2, 9);
@@ -300,7 +301,12 @@
   if (!S.bfams) S.bfams = {}; if (!S.bdel) S.bdel = []; if (!S.lang) S.lang = {};
   BI.forEach(e => { const f = S.bfams[e.key]; if (Array.isArray(f)) e.fams = f.slice(); });
 
-    const save = () => { try { BI.forEach(e => { if (e.fams && e.fams.length) S.bfams[e.key] = e.fams.slice(); }); } catch (e) {} try { P.localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
+    const save = () => {
+      try { BI.forEach(e => { if (e.fams && e.fams.length) S.bfams[e.key] = e.fams.slice(); }); } catch (e) {}
+      try { P.localStorage.setItem(KEY, JSON.stringify(S)); }
+      catch (e) { recordFeatureDiag('save-settings', { outcome: 'failed' }); }
+      recordSettingsDiag();
+    };
   let saveT = 0;
   const saveSoon = () => { if (saveT) return; saveT = later(() => { saveT = 0; save(); }, 300); };
 
@@ -394,9 +400,12 @@
       const face = new P.FontFace(e.family, source);
       await face.load();
       if (stopped) return false;
-      doc.fonts.add(face); faces.set(e.id, face); errs.delete(e.id); return true;
+      doc.fonts.add(face); faces.set(e.id, face); errs.delete(e.id);
+      if (streamDiag) recordFeatureDiag('font-load', { source: diagFontKind(e), outcome: 'loaded' });
+      return true;
     } catch (err) {
       errs.set(e.id, '加载失败：' + ((err && err.message) ? err.message : '链接无效 / 跨域限制 / 格式不支持'));
+      if (streamDiag) recordFeatureDiag('font-load', { source: diagFontKind(e), outcome: 'failed' });
       return false;
     }
   }
@@ -406,7 +415,11 @@
       if (!v) throw new Error('本地字体数据已丢失，请重新上传');
       const buf = v.arrayBuffer ? await v.arrayBuffer() : v;
       return await mountFace(e, buf);
-    } catch (err) { errs.set(e.id, (err && err.message) || '本地字体读取失败'); return false; }
+    } catch (err) {
+      errs.set(e.id, (err && err.message) || '本地字体读取失败');
+      recordFeatureDiag('font-load', { source: 'file', outcome: 'read-failed' });
+      return false;
+    }
   }
   const mountUrl = e => mountFace(e, `url(${JSON.stringify(e.url)})`);
 
@@ -430,7 +443,12 @@
     /* 无法跨域读取时：先尝试带 crossorigin 加载并只提取 @font-face；读不到就丢弃，绝不把整份样式表挂到页面上 */
     const l = doc.createElement('link');
     l.rel = 'stylesheet'; l.href = href; l.crossOrigin = 'anonymous'; l.media = 'not all'; l.dataset.fmFont = e.id;
-    const drop = msg => { try { l.remove(); } catch (x) {} errs.set(e.id, msg); UPDATE_UI(); };
+    const drop = msg => {
+      try { l.remove(); } catch (x) {}
+      errs.set(e.id, msg);
+      if (streamDiag) recordFeatureDiag('font-css', { source: diagFontKind(e), outcome: 'fallback-failed' });
+      UPDATE_UI();
+    };
     l.onload = () => {
       if (stopped) { l.remove(); return; }
       let css = '';
@@ -440,6 +458,7 @@
       if (!css) return drop('样式链接里没有找到 @font-face');
       css = absUrls(css, href);
       const st = doc.createElement('style'); st.dataset.fmFont = e.id; st.textContent = css; doc.head.appendChild(st);
+      if (streamDiag) recordFeatureDiag('font-css', { source: diagFontKind(e), outcome: 'fallback-registered' });
       FACE.set(e.id, (FACE.get(e.id) || '') + '\n' + css); try { langSync(); } catch (x) {}
       try { const set = new Set(e.fams || []); famsFromText(css).forEach(n => set.add(n)); e.fams = [...set]; } catch (x) {}
       if (e.auto && e.fams && e.fams.length) { e.name = e.fams[0]; e.def = e.fams[0]; }
@@ -456,6 +475,7 @@
     if (stopped) return false;
     /* 安全处理：导入的样式表里只保留 @font-face，其余规则（body、*、弹窗等）全部丢弃，避免影响其他插件 */
     const cleaned = texts.map(onlyFace).filter(Boolean).map(css => absUrls(css, doc.baseURI));
+    if (streamDiag) recordFeatureDiag('font-css', { source: diagFontKind(e), outcome: cleaned.length ? 'registered' : 'no-local-rules' });
     for (const t of cleaned) { const st = doc.createElement('style'); st.dataset.fmFont = e.id; st.textContent = t; doc.head.appendChild(st); }
     FACE.set(e.id, (FACE.get(e.id) || '') + '\n' + cleaned.join('\n'));
     const set = new Set(e.fams || []); cleaned.forEach(t => famsFromText(t).forEach(n => set.add(n)));
@@ -658,8 +678,10 @@
   const statusSelector = filter => '.mes_text > ' + SB_BLOCK + filter
     + ',#chat iframe,#chat .TH-render,.mes_text [class*="status" i],.mes_text [id*="status" i],.mes_text [class*="状态"],.mes_text [id*="状态"],.mes_text [data-statusbar]';
   const SBAR = statusSelector(HAS ? ':not(:has(> p))' : '');
-  // 流式正文频繁替换子节点，样式表使用观察器维护的段落标记，避免 :has 使旧消息也重新计算样式。
-  const STYLE_SBAR = statusSelector(HAS ? ':not([data-fm-with-p])' : '');
+  const STREAM_TEXT = 'body[data-generating="true"] #chat > .mes.last_mes:not([is_user="true"]) .mes_text';
+  const STREAM_BLOCK = `:where(${STREAM_TEXT} > *)`;
+  // 仅在流式楼层用 CSS 识别段落，避免标记写入打断 TT 的增量渲染。
+  const STYLE_SBAR = statusSelector(HAS ? `:not(:is([data-fm-with-p]:not(${STREAM_BLOCK}),${STREAM_BLOCK}:has(> p)))` : '');
   const extraStatusSelector = () => { const x = (S.sbarSel || '').trim(); if (x) { try { doc.querySelector(x); return ',' + x; } catch (e) {} } return ''; };
   let SBS = SBAR;
   const FXDEF = '#e0e0e0';
@@ -965,11 +987,15 @@
       const next = prop === 'font-size' && node.hasAttribute('data-fm-tp') ? '' : want?.[prop];
       if (!next) {
         if (entry) {
+          if (deferStreamWrites(node)) return;
           node.style.setProperty(prop, entry.value, entry.priority);
+          recordStreamFontWrite(node, 'inline');
           saved.delete(prop);
         }
       } else if (priority === 'important' && entry?.wanted !== next && (entry || value !== next)) {
+        if (deferStreamWrites(node)) return;
         node.style.setProperty(prop, next, 'important');
+        recordStreamFontWrite(node, 'inline');
         saved.set(prop, { value: entry ? entry.value : value, priority, wanted: next, applied: node.style.getPropertyValue(prop) });
       }
     }
@@ -1021,15 +1047,48 @@
   const markedBlocks = new Set();
   const blockMarker = 'data-fm-with-p';
   let markingBlocks = false;
+  const deferredStreamBodies = new Set();
+  const streamWritesObserver = new P.MutationObserver(() => {
+    if (doc.body.dataset.generating === 'true') return;
+    streamWritesObserver.disconnect();
+    for (const body of deferredStreamBodies) {
+      if (!body.isConnected || body.getRootNode() !== doc || !scopes.has(doc)) continue;
+      if (markingBlocks) markAddedBlocks(body);
+      else body.querySelectorAll(`[${blockMarker}]`).forEach(unmarkBlock);
+      scopes.get(doc).pending.add(body);
+      queueStatusCheck(body);
+      reviewLocksWithin(body);
+    }
+    deferredStreamBodies.clear();
+    inSoon();
+  });
+  function deferStreamWrites(node) {
+    if (stopped || !surfaceStylesActive || doc.body.dataset.generating !== 'true') return false;
+    const body = node.closest(STREAM_TEXT);
+    if (!body) return false;
+    if (!deferredStreamBodies.size) {
+      streamWritesObserver.observe(doc.body, { attributes: true, attributeFilter: ['data-generating'] });
+    }
+    deferredStreamBodies.add(body);
+    return true;
+  }
   function unmarkBlock(block) {
+    if (block.hasAttribute(blockMarker)) {
+      if (deferStreamWrites(block)) return;
+      block.removeAttribute(blockMarker);
+      recordStreamFontWrite(block, 'marker');
+    }
     markedBlocks.delete(block);
-    if (block.hasAttribute(blockMarker)) block.removeAttribute(blockMarker);
   }
   function syncBlock(block) {
     if (block.parentElement?.classList.contains('mes_text') && block.matches(SB_BLOCK) && block.getRootNode() === doc) {
+      if (deferStreamWrites(block)) return;
       for (let child = block.firstElementChild; child; child = child.nextElementSibling) {
         if (child.localName !== 'p') continue;
-        if (!block.hasAttribute(blockMarker)) block.setAttribute(blockMarker, '');
+        if (!block.hasAttribute(blockMarker)) {
+          block.setAttribute(blockMarker, '');
+          recordStreamFontWrite(block, 'marker');
+        }
         markedBlocks.add(block);
         return;
       }
@@ -1247,6 +1306,8 @@
   }
   let scanInline = true;
   function clearSurfaces() {
+    streamWritesObserver.disconnect();
+    deferredStreamBodies.clear();
     clearBlockMarkers();
     for (const scope of scopes.values()) removeScope(scope);
     for (const [frame, { load }] of frames) frame.removeEventListener('load', load);
@@ -1331,6 +1392,7 @@
     locks.get(node).set(prop, { original, applied: node.style.getPropertyValue(prop), priority });
   }
   function releaseStyleLocks(locks, node, marker) {
+    if (marker === 'data-fm-sb' && (node.hasAttribute(marker) || locks.get(node)?.size)) recordStreamFontWrite(node, 'statusLock');
     for (const [prop, { original, applied, priority }] of locks.get(node) || []) {
       if (node.style.getPropertyValue(prop) === applied && node.style.getPropertyPriority(prop) === priority) {
         node.style.setProperty(prop, ...original);
@@ -1348,7 +1410,8 @@
     const allStatuses = sbDirty || statusPending.has(doc);
     if (sbDirty) { clearLocks(statusLocks, 'data-fm-sb'); sbDirty = false; }
     for (const node of allStatuses ? statusLocks.keys() : statusToReview) {
-      if (!node.isConnected || inPluginPanel(node) || !node.matches(SBS) || node.parentElement?.closest(SBS) || chainOf(node).some(key => EF.g[key].sbar)) releaseStyleLocks(statusLocks, node, 'data-fm-sb');
+      if ((!node.isConnected || inPluginPanel(node) || !node.matches(SBS) || node.parentElement?.closest(SBS) || chainOf(node).some(key => EF.g[key].sbar))
+          && !deferStreamWrites(node)) releaseStyleLocks(statusLocks, node, 'data-fm-sb');
     }
     if (stopped || !S.enabled || !EF || EF.g.global.sbar || (!allStatuses && !statusPending.size)) return;
     if (!Object.entries(VALS).some(([key, value]) => FAMS[key] || value.size != null || value.weight != null || value.lineHeight != null || value.ls != null) && !langStack()) return;
@@ -1369,7 +1432,7 @@
       if (g.weight != null) props.push('font-weight');
       if (g.lineHeight != null) props.push('line-height');
       if (g.ls != null) props.push('letter-spacing');
-      if (!props.length) continue;
+      if (!props.length || deferStreamWrites(e)) continue;
       todo.push([e, props]);
     }
     if (!todo.length) return;
@@ -1383,6 +1446,7 @@
         if (!node.style.getPropertyValue(prop) && vals[i][j]) lockStyle(statusLocks, node, prop, vals[i][j]);
       });
       node.setAttribute('data-fm-sb', '1');
+      recordStreamFontWrite(node, 'statusLock');
     });
   }
 
@@ -2210,6 +2274,7 @@
     S.colors = Object.assign(Object.fromEntries(CKEYS.map(k => [k, ''])), d.colors);
     for (const k of STYLE_KEYS) S.fx[k] = Object.assign(newFx(), d.fx && d.fx[k]);
     S.eye = !!d.eye; apply();
+    recordFeatureDiag('preset', { outcome: 'applied' });
   }
   const uniqName = base => { let n = base, i = 2; while (S.recipes.some(r => r.name === n)) n = base + ' ' + (i++); return n; };
   function recipeListHTML() {
@@ -2336,6 +2401,7 @@
   function showPack(name, blob) {
     dropPack();
     lastPack = { name, blob, url: P.URL.createObjectURL(blob) };
+    recordFeatureDiag('backup-export', { outcome: 'packed', bytes: blob.size });
     const mb = blob.size / 1048576, sz = mb >= 1 ? mb.toFixed(1) + ' MB' : Math.max(1, Math.round(blob.size / 1024)) + ' KB';
     let canShare = false;
     try { canShare = !!(P.navigator.canShare && P.navigator.share && P.navigator.canShare({ files: [new P.File([blob], name, { type: 'application/json' })] })); } catch (x) {}
@@ -2345,12 +2411,19 @@
   function savePack() {
     if (!lastPack) return;
     const a = doc.createElement('a'); a.href = lastPack.url; a.download = lastPack.name; a.style.display = 'none'; doc.body.appendChild(a); a.click(); a.remove();
+    recordFeatureDiag('backup-export', { outcome: 'download-requested' });
   }
   async function sharePack() {
     if (!lastPack) return;
-    try { await P.navigator.share({ files: [new P.File([lastPack.blob], lastPack.name, { type: 'application/json' })] }); } catch (e) { if (!e || e.name !== 'AbortError') toast('分享失败，请改用「保存文件」'); }
+    try {
+      await P.navigator.share({ files: [new P.File([lastPack.blob], lastPack.name, { type: 'application/json' })] });
+      recordFeatureDiag('backup-export', { outcome: 'shared' });
+    } catch (e) {
+      recordFeatureDiag('backup-export', { outcome: e?.name === 'AbortError' ? 'cancelled' : 'share-failed' });
+      if (e?.name !== 'AbortError') toast('分享失败，请改用「保存文件」');
+    }
   }
-  const packErr = e => { packing = false; try { console.error('[字体管理] 导出失败', e); } catch (x) {} toast('导出失败：' + ((e && e.message) || '内存不足或文件过大，请减少选择数量后分批导出'), 5000); };
+  const packErr = e => { packing = false; recordFeatureDiag('backup-export', { outcome: 'failed' }); try { console.error('[字体管理] 导出失败', e); } catch (x) {} toast('导出失败：' + ((e && e.message) || '内存不足或文件过大，请减少选择数量后分批导出'), 5000); };
   let packBad = [];
   async function addPacked(arr, keepCat, strict) {
     let n = 0; packBad = [];
@@ -2371,13 +2444,15 @@
       }
       if (e.kind === 'file') {
         if (!data) continue;
-        const buf = unb64(data); try { await idbPut(e.id, buf); } catch (x) { mem.set(e.id, buf); }
+        const buf = unb64(data); try { await idbPut(e.id, buf); } catch (x) { mem.set(e.id, buf); recordFeatureDiag('font-storage', { outcome: 'memory-only' }); }
       }
       S.fonts.push(e); if (!lazyKind(e)) await mount(e).catch(() => false); n++;
     }
+    recordFeatureDiag('font-pack-import', { imported: n, skipped: arr.length - n });
     save(); apply(); return n;
   }
   function removeFont(e) {
+    if (streamDiag) recordFeatureDiag('font-remove', { source: diagFontKind(e) });
     unmount(e); if (e.kind === 'file') idbDel(e.id).catch(() => {});
     S.fonts = S.fonts.filter(f => f.id !== e.id);
     for (const k of GROUPS) {
@@ -2461,7 +2536,8 @@
     S.fonts.forEach(e => { unmount(e); if (e.kind === 'file') idbDel(e.id).catch(() => {}); });
     S = loadState(Object.assign({}, j.state, { fonts: [] }));
     pick = null; libOpen.clear(); nameEdit.clear(); catEdit.clear(); selIds.clear(); selMode = false;
-    await addPacked(j.fonts || [], true);
+    const imported = await addPacked(j.fonts || [], true);
+    recordFeatureDiag('backup-import', { scope: 'all', outcome: 'applied', imported });
     apply(); theme(); updEnable(); updBall(); applySize(); placeBall(); save(); render(true); toast('已导入全部内容');
   }
   async function doImportRecipe(j) {
@@ -2475,7 +2551,8 @@
     for (const k of CKEYS) Object.assign(S.cx[k], r.cx && r.cx[k]);
     Object.assign(S.colors, r.colors); S.eye = !!r.eye;
     for (const k of STYLE_KEYS) Object.assign(S.fx[k], r.fx && r.fx[k]);
-    await addPacked(j.fonts || [], false);
+    const imported = await addPacked(j.fonts || [], false);
+    recordFeatureDiag('backup-import', { scope: 'recipe', outcome: 'applied', imported });
     apply(); save(); render(); toast('已导入当前配方');
   }
   fileEl2.addEventListener('change', async () => {
@@ -2487,7 +2564,10 @@
       if (j.kind !== exScope) throw new Error(`这是“${j.kind === 'all' ? '全部内容' : '当前配方'}”文件，请切换到对应选项再导入`);
       if (j.kind === 'all') ask('导入全部内容', '将覆盖当前全部设置和字体库。\n确定继续吗？', '导入', true, () => { doImportAll(j); });
       else await doImportRecipe(j);
-    } catch (err) { toast((err && err.message) || '导入失败'); }
+    } catch (err) {
+      recordFeatureDiag('backup-import', { scope: exScope === 'all' ? 'all' : 'recipe', outcome: 'failed' });
+      toast((err && err.message) || '导入失败');
+    }
     finally { try { fileEl2.value = ''; } catch (x) {} }
   });
 
@@ -2556,6 +2636,11 @@
     else if (t === 'c') S.cx[k].family = value;
     else if (t === 'sb') S.g[k].sbFamily = statusFontValue(value);
     else S.g[k].family = value;
+    if (streamDiag) {
+      const target = { l: 'language', b: 'theme', u: 'panel', c: 'text-style', sb: 'status-bar', g: 'typography' }[t] || 'typography';
+      const scope = (target === 'typography' || target === 'status-bar') && GROUPS.includes(k) ? k : null;
+      recordFeatureDiag('font-select', { target, scope, source: diagFontValue(value) });
+    }
   }
   function tgName({ t, k }) {
     if (t === 'l') return (FLANGS.find(l => l[0] === k)?.[1] || '') + '字体';
@@ -2763,7 +2848,8 @@
     if (ok.length) { save(); apply(); ok.forEach(warm); }
     return { ok: ok.length, bad };
   }
-  function report(n, bad) {
+  function report(n, bad, source) {
+    recordFeatureDiag('font-import', { source, added: n, issues: bad.length });
     /* 重复提示只保留一句话，不带名字前缀，相同的提示合并 */
     bad = [...new Set(bad.flatMap(x => String(x).split('；')).map(x => { const m = /(该字体已存在|该名称已存在，请修改)$/.exec(x); return m ? m[1] : x; }).filter(Boolean))];
     if (n && !bad.length) setMsg(`已添加 ${n} 个字体`, 'ok');
@@ -2805,7 +2891,7 @@
         const e = { id: uid(), kind: 'file', family: '', name: '', def: '', auto: true, ext: fmt };
         e.family = 'FM-' + e.id; e.def = nm.replace(/\.[^.]+$/, '') || '字体'; e.name = e.def; e.sig = fileSig(buf);
         { const why = dupWhy(e, dd); if (why) throw new Error(why); }
-        try { await idbPut(e.id, buf); } catch (x) { mem.set(e.id, buf); }
+        try { await idbPut(e.id, buf); } catch (x) { mem.set(e.id, buf); recordFeatureDiag('font-storage', { outcome: 'memory-only' }); }
         if (!(await mountFace(e, buf))) { await idbDel(e.id).catch(() => {}); mem.delete(e.id); throw new Error(errs.get(e.id) || '无法解析'); }
         errs.delete(e.id); S.fonts.push(e); dupAdd(e, dd); okFile++;
       } catch (err) { bad.push(`${f.name}：${(err && err.message) || '失败'}`); }
@@ -2813,7 +2899,7 @@
     const r = await commit(pend);
     bad.push(...r.bad);
     if (okFile) { save(); apply(); }
-    report(okFile + r.ok, bad);
+    report(okFile + r.ok, bad, 'files');
     if (S.tab === 'fonts' && !pick) render();
   }
   fileEl.addEventListener('change', async () => {
@@ -2835,8 +2921,11 @@
       es.forEach((e, i) => { if (names[i]) { e.name = names[i]; e.auto = false; } });
       const r = await commit(es);
       if (r.ok && !r.bad.length) { dr[impKind] = ''; dr.name = ''; }
-      report(r.ok, r.bad); render();
-    } catch (err) { impMsg = (err && err.message) || '添加失败'; impType = 'err'; render(); }
+      report(r.ok, r.bad, ['url', 'css', 'html'].includes(impKind) ? impKind : 'other'); render();
+    } catch (err) {
+      recordFeatureDiag('font-import', { source: ['url', 'css', 'html'].includes(impKind) ? impKind : 'other', added: 0, issues: 1 });
+      impMsg = (err && err.message) || '添加失败'; impType = 'err'; render();
+    }
   }
 
   /* ========== 重置 ========== */
@@ -3270,6 +3359,7 @@
     if (el.id === 'fm-plugin-panels') {
       const tokens = panelTokens(el.value);
       if (!tokens.every(validPanelToken)) {
+        recordFeatureDiag('plugin-protection', { outcome: 'invalid-selector' });
         el.value = S.extraPluginPanels;
         toast('请输入 #面板ID 或 .面板类名，多个用逗号分隔');
         return;
@@ -3397,11 +3487,13 @@
 
   function openPanel() {
     panel.style.display = 'flex'; applySize(); theme();
+    recordFeatureDiag('panel', { outcome: 'opened' });
     const p = S.ui.panel || { x: (P.innerWidth - panel.offsetWidth) / 2, y: (P.innerHeight - panel.offsetHeight) / 2 };
     put(panel, pp, p.x, p.y); render();
   }
   function closePanel() {
     panel.style.display = 'none';
+    recordFeatureDiag('panel', { outcome: 'closed' });
     try { const ae = SR.activeElement; if (ae && ae.blur) ae.blur(); } catch (e) {}
   }
   const togglePanel = () => panel.style.display === 'flex' ? closePanel() : openPanel();
@@ -3419,6 +3511,7 @@
   btn.addEventListener('pointerdown', () => { draggedBall = false; });
   makeDrag(btn, bp, () => 1, r => { draggedBall = true; S.ui.btn = { x: r.x, y: r.y }; save(); });
   btn.addEventListener('click', event => {
+    recordFeatureDiag('ball-click', { source: event.isTrusted && event.detail > 0 ? 'pointer' : 'forwarded-or-keyboard' });
     if (event.isTrusted && event.detail > 0) {
       if (!draggedBall) ballTap();
       return;
@@ -3498,11 +3591,83 @@
   let wandTry = 0, wandT = 0;
   const tryWand = () => { if (addWand() || ++wandTry > 30) return; wandT = later(tryWand, 1000); };
 
-  /* Anonymous, opt-in snapshots of the current reply. No chat text is retained. */
-  const diagInterval = 250, diagLimit = 120, diagTailMs = 1250;
-  let streamDiag = null, streamDiagTimer = 0;
-  function recordDisplayDiag(event, force = false) {
-    if (!streamDiag || (!streamDiagTimer && !force)) return;
+  /* 自动诊断只记录操作和结构统计。滚动采样不读取布局，也不监听正文的逐次重写。 */
+  const diagScrollDelay = 750, diagLimit = 84;
+  const diagBlockTags = new Set(['article', 'aside', 'blockquote', 'code', 'details', 'div', 'figure', 'iframe', 'ol', 'p', 'pre', 'section', 'table', 'ul']);
+  function addDiagEntry(group, limit, event, data) {
+    if (!streamDiag) return;
+    const entries = streamDiag[group];
+    entries.push({ ms: Math.round(P.performance.now() - streamDiag.start), event, ...data });
+    if (entries.length > limit) {
+      entries.splice(group === 'display' ? 1 : 0, 1);
+      streamDiag.dropped++;
+    }
+  }
+  function recordFeatureDiag(event, data) {
+    addDiagEntry('features', 96, event, data);
+  }
+  function diagFontKind(font) {
+    return font && isBI(font) ? 'preset' : ['file', 'url', 'css', 'html'].includes(font?.kind) ? font.kind : 'unknown';
+  }
+  function diagFontValue(value) {
+    return value === SYSV ? 'system' : typeof value === 'string' && value ? diagFontKind(langEntry(value)) : 'inherit';
+  }
+  function diagFontReadiness(value) {
+    const font = langEntry(value);
+    if (!font) return null;
+    if (errs.has(font.id)) return 'failed';
+    if (faces.get(font.id)?.status === 'loaded') return 'loaded';
+    if (loading.has(font.id)) return 'loading';
+    return FACE.get(font.id)?.trim() ? 'registered' : 'pending';
+  }
+  function recordSettingsDiag() {
+    if (!streamDiag) return;
+    const numeric = (obj, keys) => Object.fromEntries(keys.filter(key => Number.isFinite(obj[key])).map(key => [key, obj[key]]));
+    const state = {
+      enabled: Boolean(S.enabled),
+      typography: {
+        groups: Object.fromEntries(GROUPS.map(key => {
+          const g = S.g[key];
+          return [key, {
+            font: diagFontValue(g.sys ? SYSV : g.family), statusFont: diagFontValue(g.sbFamily), statusFollow: Boolean(g.sbar),
+            systemNumbers: Boolean(g.numSys), bold: Boolean(g.bold), thin: Boolean(g.thin),
+            ...numeric(g, ['size', 'lineHeight', 'para', 'ls', 'weight', 'sbSize', 'sbWeight']),
+          }];
+        })),
+        language: FLANGS.filter(([key]) => S.lang[key]).map(([key]) => [key, diagFontValue(S.lang[key])]),
+        eye: Boolean(S.eye), themeInitials: Boolean(S.useThemeInitialStyles),
+      },
+      colors: {
+        follow: Boolean(S.colorFollow),
+        overrides: CKEYS.filter(key => S.colors[key]),
+        gradients: CKEYS.filter(key => gParse(S.colors[key]).dir),
+        textStyles: CKEYS.filter(key => {
+          const style = S.cx[key];
+          return style.family || style.size != null || style.weight != null || style.bold || style.thin ||
+            (S.fx[key] && Object.values(S.fx[key]).some(Boolean));
+        }),
+      },
+      protection: {
+        pluginFonts: Boolean(S.preservePluginFonts), customPanels: panelTokens(S.extraPluginPanels).length,
+        customStatus: Boolean(S.sbarSel),
+      },
+      appearance: {
+        panelMode: ['gray', 'white', 'dark', 'follow', 'custom'].includes(S.ui.bg) ? S.ui.bg : 'other',
+        panelFont: diagFontValue(S.ui.pf), ball: Boolean(S.ui.ball), ballHidden: Boolean(S.ui.ballHidden),
+        ballFollow: Boolean(S.ui.ballFollow), ballDot: Boolean(S.ui.ballDotOn),
+        ...numeric(S.ui, ['pw', 'ph', 'fs', 'panelTr', 'ballSize', 'ballTr']),
+      },
+      presets: { count: S.recipes.length, themeBindings: Object.keys(S.bind).length, temporary: Boolean(S.use) },
+      library: { fonts: S.fonts.length, categories: S.cats.length },
+    };
+    const previous = streamDiag.settings;
+    streamDiag.settings = state;
+    if (!previous) return;
+    const sections = Object.keys(state).filter(key => JSON.stringify(state[key]) !== JSON.stringify(previous[key]));
+    if (sections.length) recordFeatureDiag('settings', { sections });
+  }
+  function recordDisplayDiag(event) {
+    if (!streamDiag) return;
     const color = (el, property) => {
       const value = el.style.getPropertyValue(property);
       return isHex6(value) ? value : null;
@@ -3510,13 +3675,8 @@
     const state = {
       enabled: S.enabled,
       statusFonts: GROUPS.filter(scope => EF?.g[scope].sbFamily).map(scope => {
-        const font = langEntry(EF.g[scope].sbFamily);
-        const source = font && (isBI(font) ? 'preset' : font.kind);
-        return {
-          scope, source: ['file', 'url', 'css', 'html', 'preset'].includes(source) ? source : 'unknown',
-          ready: Boolean(font && (faces.has(font.id) || loaded.has(font.id) && !errs.has(font.id))),
-          rule: Boolean(STATUS_FAMS[scope]),
-        };
+        const value = EF.g[scope].sbFamily;
+        return { scope, source: diagFontValue(value), rule: Boolean(STATUS_FAMS[scope]), readiness: diagFontReadiness(value) };
       }),
       panelFollow: S.ui.bg === 'follow', ballFollow: Boolean(S.ui.ballFollow),
       systemDark: themeScheme?.matches ?? null,
@@ -3525,231 +3685,182 @@
     const key = JSON.stringify(state);
     if (event === 'settings' && key === streamDiag.displayKey) return;
     streamDiag.displayKey = key;
-    streamDiag.display.push({ ms: Math.round(P.performance.now() - streamDiag.start), event, ...state });
-    if (streamDiag.display.length > 12) streamDiag.display.splice(1, 1);
+    addDiagEntry('display', 12, event, state);
   }
-  function diagNodeId(session, node) {
-    if (!session.ids.has(node)) session.ids.set(node, ++session.nextId);
-    return session.ids.get(node);
+  function recordStreamFontWrite(node, field) {
+    if (streamDiag?.reply?.contains(node)) {
+      const writes = streamDiag.fontWrites;
+      writes[field] = (writes[field] || 0) + 1;
+    }
   }
-  function diagMutations(session, records) {
-    for (const record of records) {
-      for (const node of record.addedNodes) if (node.nodeType === 1) session.added++;
-      for (const node of record.removedNodes) {
-        if (node.nodeType !== 1) continue;
-        session.removed++;
-        if (session.removedIds.length < 12) session.removedIds.push(diagNodeId(session, node));
+  function diagNodeId(node) {
+    if (!streamDiag.ids.has(node)) streamDiag.ids.set(node, ++streamDiag.nextId);
+    return streamDiag.ids.get(node);
+  }
+  function diagReplyShape(body) {
+    const list = body.children, tail = body.lastElementChild;
+    const positions = list.length ? [...new Set([0, Math.floor(list.length / 2), list.length - 1])] : [];
+    return {
+      node: diagNodeId(body), elements: list.length, paragraphs: body.getElementsByTagName('p').length,
+      sampleNodes: positions.map(pos => ({ pos, node: diagNodeId(list[pos]) })),
+      tailTag: tail ? diagBlockTags.has(tail.localName) ? tail.localName : 'other' : null,
+      tailOpen: tail?.localName === 'details' ? tail.open : null,
+      jsrWrapper: !!body.getElementsByClassName('TH-render')[0],
+      lwbWrapper: !!body.getElementsByClassName('xiaobaix-iframe-wrapper')[0],
+    };
+  }
+  function diagTextLengths(context, messageId) {
+    const model = context?.chat?.[messageId];
+    const length = value => typeof value === 'string' ? value.length : null;
+    return {
+      rawChars: length(context?.streamingProcessor?.result),
+      messageChars: length(model?.mes),
+      displayOverrideChars: length(model?.extra?.display_text),
+    };
+  }
+  function findDiagReply(processor, messageId, chat) {
+    const fromProcessor = processor?.messageTextDom;
+    if (fromProcessor?.isConnected && (!chat || chat.contains(fromProcessor))) return fromProcessor;
+    const selector = Number.isInteger(messageId) && messageId >= 0
+      ? `:scope > .mes[mesid="${messageId}"] .mes_text`
+      : ':scope > .mes.last_mes:not([is_user="true"]) .mes_text';
+    if (chat) return chat.querySelector(selector);
+    for (const candidate of doc.querySelectorAll('#chat')) {
+      const reply = candidate.querySelector(selector);
+      if (reply) return reply;
+    }
+    return null;
+  }
+  function sampleStreamDiag(event, context, chat) {
+    const session = streamDiag;
+    if (!session || doc.hidden) return;
+    context ||= P.SillyTavern?.getContext?.();
+    const processor = context?.streamingProcessor;
+    const messageId = processor?.messageId;
+    const body = findDiagReply(processor, messageId, chat);
+    const family = VALS.char?.family;
+    addDiagEntry('rows', diagLimit, event, {
+      generating: doc.body.dataset.generating === 'true', swiping: doc.body.dataset.swiping === 'true',
+      enabled: Boolean(S.enabled), ...diagTextLengths(context, messageId),
+      fontSource: diagFontValue(family), fontReadiness: diagFontReadiness(family),
+      reply: body ? diagReplyShape(body) : null,
+      mutationNode: session.reply ? diagNodeId(session.reply) : null, fontWrites: session.fontWrites,
+    });
+    session.reply = body;
+    session.fontWrites = {};
+  }
+  function recordStreamPhase(event, messageId) {
+    if (!streamDiag || doc.hidden) return;
+    const context = P.SillyTavern?.getContext?.();
+    const processor = context?.streamingProcessor;
+    if (processor?.messageId !== messageId || !(processor.isFinished || processor.isStopped)) return;
+    const body = findDiagReply(processor, messageId);
+    addDiagEntry('phases', 18, event, {
+      reply: body ? diagReplyShape(body) : null, ...diagTextLengths(context, messageId),
+    });
+  }
+  function onDiagScroll(event) {
+    const session = streamDiag;
+    if (!session || session.scrollTimer || event.target?.id !== 'chat') return;
+    const chat = event.target;
+    session.scrollTimer = P.setTimeout(() => {
+      session.scrollTimer = 0;
+      if (streamDiag === session && chat.isConnected && (session.generating || session.swiping)) sampleStreamDiag('scroll', null, chat);
+    }, diagScrollDelay);
+  }
+  function syncDiagLifecycle() {
+    const session = streamDiag;
+    const generating = doc.body.dataset.generating === 'true', swiping = doc.body.dataset.swiping === 'true';
+    const wasActive = session.generating || session.swiping;
+    if (generating && !session.generating) {
+      for (const [type, listener, first] of session.phaseListeners) {
+        if (first) session.eventSource.makeFirst(type, listener);
+        else session.eventSource.makeLast?.(type, listener);
       }
     }
-  }
-  function sampleStreamDiag(event) {
-    const session = streamDiag;
-    const generating = doc.body.dataset.generating === 'true';
-    const swiping = doc.body.dataset.swiping === 'true';
-    const active = generating || swiping;
-    const now = P.performance.now();
-    if (event === 'tick') {
-      if (doc.hidden) return;
-      if (generating !== session.generating) event = generating ? 'generation-start' : 'generation-end';
-      else if (swiping !== session.swiping) event = swiping ? 'swipe-start' : 'swipe-end';
-      else if (!active && session.tailUntil) {
-        event = session.tailEvent;
-        if (now >= session.tailUntil) session.tailUntil = 0;
-      } else if (!active) return;
-    }
-    if (!active && (session.generating || session.swiping)) {
-      session.tailUntil = now + diagTailMs;
-      session.tailEvent = session.generating ? 'after-generation' : 'after-swipe';
-    } else if (active) session.tailUntil = 0;
+    if (generating !== session.generating) sampleStreamDiag(generating ? 'generation-start' : 'generation-end');
+    if (swiping !== session.swiping) sampleStreamDiag(swiping ? 'swipe-start' : 'swipe-end');
     session.generating = generating;
     session.swiping = swiping;
-    const processor = active ? P.SillyTavern?.getContext?.()?.streamingProcessor : null;
-    const visible = node => {
-      if (!node?.isConnected || !node.clientHeight) return false;
-      const bounds = node.getBoundingClientRect();
-      return bounds.bottom > 0 && bounds.top < P.innerHeight && P.getComputedStyle(node).visibility === 'visible';
-    };
-    const mainChat = doc.querySelector('#sheld > #chat');
-    const streamChat = processor?.messageDom?.closest('#chat');
-    const chat = [streamChat, mainChat, session.chat].find(visible) || [...doc.querySelectorAll('#chat')].find(visible);
-    const messageId = processor?.messageId;
-    const streamMessage = Number.isInteger(messageId) && messageId >= 0 ?
-      chat?.querySelector(`:scope > .mes[mesid="${messageId}"]`) : null;
-    const message = streamMessage || chat?.querySelector(':scope > .mes.last_mes');
-    const body = message?.querySelector('.mes_text') || null;
-    const previousChat = session.chat;
-    session.chat = chat;
-    diagMutations(session, session.observer.takeRecords());
-    const observed = active || now < session.tailUntil ? body : null;
-    if (observed !== session.observed) {
-      session.observer.disconnect();
-      if (observed) session.observer.observe(observed, { childList: true });
-      session.observed = observed;
+    if (!wasActive && (generating || swiping)) {
+      doc.addEventListener('scroll', onDiagScroll, { capture: true, passive: true });
+    } else if (wasActive && !generating && !swiping) {
+      doc.removeEventListener('scroll', onDiagScroll, true);
+      P.clearTimeout(session.scrollTimer);
+      session.scrollTimer = 0;
+      session.reply = null;
+      session.fontWrites = {};
     }
-
-    const group = message?.getAttribute('is_user') === 'true' ? 'user' : 'char';
-    const fontKey = VALS[group]?.family || '';
-    const imported = fontKey.startsWith('f:') ? S.fonts.find(font => font.id === fontKey.slice(2)) : null;
-    const fontSource = ['file', 'url', 'css', 'html'].includes(imported?.kind) ? imported.kind :
-      fontKey === SYSV ? 'system' : fontKey.startsWith('p:') ? 'preset' : 'theme';
-    const row = {
-      ms: Math.round(now - session.start), event, generating, swiping, enabled: S.enabled,
-      viewportHeight: Math.round(P.visualViewport?.height ?? P.innerHeight),
-      stream: processor ? processor.isStopped ? 'stopped' : processor.isFinished ? 'finished' : 'active' : 'none',
-      themeInitials: S.useThemeInitialStyles, preservePluginFonts: S.preservePluginFonts,
-      fontSource,
-      fileFontReady: imported?.kind === 'file' ? faces.get(imported.id)?.status === 'loaded' : null,
-      languageFonts: Object.values(S.lang).some(Boolean), eye: EF?.eye || false,
-      gradient: !!gParse(EF?.colors.text).dir,
-      added: session.added, removed: session.removed, removedIds: session.removedIds,
-    };
-    session.added = 0;
-    session.removed = 0;
-    session.removedIds = [];
-    if (chat) {
-      const clip = chat.getBoundingClientRect();
-      const scrollTop = Math.round(chat.scrollTop);
-      row.chat = {
-        top: scrollTop, delta: previousChat !== chat || session.scrollTop == null ? 0 : scrollTop - session.scrollTop,
-        bottomGap: Math.max(0, Math.round(chat.scrollHeight - chat.clientHeight - scrollTop)),
-        gestureAgoMs: session.gestureAt == null ? null : Math.round(now - session.gestureAt),
-        height: chat.clientHeight, scrollHeight: chat.scrollHeight,
-        bounded: chat.dataset.ttChatSurface === 'bounded',
-        bootstrapping: chat.dataset.ttChatBootstrap === 'true',
-      };
-      session.scrollTop = scrollTop;
-      const viewTop = Math.max(0, clip.top), viewBottom = Math.min(P.innerHeight, clip.bottom);
-      const viewLeft = Math.max(0, clip.left), viewRight = Math.min(P.innerWidth, clip.right);
-      if (viewBottom > viewTop && viewRight > viewLeft) {
-        const hit = doc.elementFromPoint((viewLeft + viewRight) / 2, (viewTop + viewBottom) / 2);
-        const rowHit = hit?.closest('.mes');
-        row.chat.center = body?.contains(hit) ? 'reply' : !chat.contains(hit) ? 'outside' : rowHit ? 'message' : 'chat';
-        if (hit && !chat.contains(hit)) {
-          row.chat.overlay = hit.closest('dialog[open], .popup') ? 'dialog' :
-            hit.closest('#extensions_settings, #extensions_settings2') ? 'extensions' : 'other';
-        }
-        if (row.chat.bounded) {
-          row.chat.spacers = [...chat.querySelectorAll(':scope > tt-chat-spacer')].flatMap(spacer => {
-            const bounds = spacer.getBoundingClientRect();
-            const height = Math.round(Math.min(viewBottom, bounds.bottom) - Math.max(viewTop, bounds.top));
-            return height > 0 ? [{
-              kind: spacer.dataset.ttChatSpacer === 'top' ? 'top' : 'middle', height,
-            }] : [];
-          });
-        }
-      }
-      if (body) {
-        const rect = body.getBoundingClientRect(), style = P.getComputedStyle(body);
-        const messageStyle = P.getComputedStyle(message);
-        const top = Math.max(viewTop, rect.top), bottom = Math.min(viewBottom, rect.bottom);
-        const left = Math.max(viewLeft, rect.left), right = Math.min(viewRight, rect.right);
-        const blocks = new Set();
-        row.reply = {
-          node: diagNodeId(session, body), elements: body.childElementCount,
-          paragraphs: body.getElementsByTagName('p').length, nodes: body.childNodes.length,
-          height: Math.round(rect.height), inView: Math.max(0, Math.round(bottom - top)),
-          fontSize: style.fontSize, fontWeight: style.fontWeight, lineHeight: style.lineHeight,
-          display: style.display, visibility: style.visibility, opacity: style.opacity,
-          messageContentVisibility: messageStyle.contentVisibility, messageOpacity: messageStyle.opacity,
-        };
-        for (const ratio of [0.12, 0.36, 0.62, 0.86]) {
-          if (bottom <= top || right <= left) break;
-          const hit = doc.elementFromPoint(left + (right - left) * 0.35, top + (bottom - top) * ratio);
-          let block = hit && body.contains(hit) ? hit : null;
-          while (block && block !== body && block.parentElement !== body) block = block.parentElement;
-          if (block && block !== body) {
-            const sibling = block.previousElementSibling;
-            if (sibling) blocks.add(sibling);
-            blocks.add(block);
-            if (block.nextElementSibling) blocks.add(block.nextElementSibling);
-          }
-          const hitStyle = block && P.getComputedStyle(hit);
-          (row.hits ||= []).push(block ? {
-            node: block === body ? 'reply' : diagNodeId(session, block),
-            opacity: hitStyle.opacity, visibility: hitStyle.visibility,
-          } : chat.contains(hit) ? 'chat' : 'outside');
-        }
-        if (body.lastElementChild) blocks.add(body.lastElementChild);
-        row.blocks = [...blocks].map(block => {
-          const bounds = block.getBoundingClientRect(), css = P.getComputedStyle(block);
-          const first = block.firstChild;
-          let textLayout = null;
-          if (first?.nodeType === 3) {
-            const offset = first.data.search(/\S/);
-            if (offset >= 0) {
-              const range = doc.createRange();
-              range.setStart(first, offset);
-              range.setEnd(first, Math.min(first.length, offset + 2));
-              textLayout = [...range.getClientRects()].some(box => box.width > 0 && box.height > 0);
-            }
-          }
-          return {
-            node: diagNodeId(session, block), pos: Array.prototype.indexOf.call(body.children, block), paragraph: block.localName === 'p',
-            chars: block.textContent.length, y: Math.round(bounds.top - clip.top), h: Math.round(bounds.height),
-            display: css.display, visibility: css.visibility, opacity: css.opacity,
-            contentVisibility: css.contentVisibility, layout: !!block.getClientRects().length, textLayout,
-            transparentFill: css.webkitTextFillColor === 'rgba(0, 0, 0, 0)',
-          };
-        });
-      }
-    }
-    session.rows.push(row);
-    if (session.rows.length > diagLimit) {
-      const ordinary = session.rows.findIndex((row, i) => i > 0 && i < session.rows.length - 1 && row.event === 'tick' && !row.removed);
-      session.rows.splice(ordinary < 0 ? 1 : ordinary, 1);
-      session.dropped++;
-    }
-  }
-  function stopStreamDiag() {
-    if (streamDiagTimer) recordDisplayDiag('stop');
-    P.clearInterval(streamDiagTimer);
-    streamDiagTimer = 0;
-    if (!streamDiag) return;
-    streamDiag.observer.disconnect();
-    streamDiag.lifecycle.disconnect();
-    if (streamDiag.frame) P.cancelAnimationFrame(streamDiag.frame);
-    for (const name of ['touchmove', 'wheel']) doc.removeEventListener(name, streamDiag.onGesture, true);
-    streamDiag.observed = null;
-    streamDiag.chat = null;
   }
   function startStreamDiag() {
     const session = {
-      start: P.performance.now(), rows: [], display: [], ids: new WeakMap(), nextId: 0,
-      generating: false, swiping: false, tailUntil: 0, frame: 0,
-      observed: null, added: 0, removed: 0, removedIds: [], dropped: 0,
+      start: P.performance.now(), rows: [], display: [], phases: [], features: [],
+      ids: new WeakMap(), nextId: 0, reply: null, fontWrites: {}, dropped: 0,
+      generating: false, swiping: false, scrollTimer: 0, phaseListeners: [],
     };
-    session.observer = new P.MutationObserver(records => diagMutations(session, records));
-    session.lifecycle = new P.MutationObserver(() => {
-      if (session.frame || doc.hidden) return;
-      session.frame = P.requestAnimationFrame(() => {
-        session.frame = 0;
-        if (streamDiag === session && streamDiagTimer &&
-            (session.generating !== (doc.body.dataset.generating === 'true') ||
-             session.swiping !== (doc.body.dataset.swiping === 'true'))) sampleStreamDiag('tick');
-      });
-    });
-    session.onGesture = event => {
-      if (session.chat?.contains(event.target)) session.gestureAt = P.performance.now();
-    };
-    session.lifecycle.observe(doc.body, { attributes: true, attributeFilter: ['data-generating', 'data-swiping'] });
-    for (const name of ['touchmove', 'wheel']) doc.addEventListener(name, session.onGesture, { capture: true, passive: true });
     streamDiag = session;
-    recordDisplayDiag('start', true);
-    sampleStreamDiag('start');
-    streamDiagTimer = P.setInterval(() => sampleStreamDiag('tick'), diagInterval);
+    recordSettingsDiag();
+    recordDisplayDiag('start');
+    session.lifecycle = new P.MutationObserver(syncDiagLifecycle);
+    session.lifecycle.observe(doc.body, { attributes: true, attributeFilter: ['data-generating', 'data-swiping'] });
+    syncDiagLifecycle();
+    const context = P.SillyTavern?.getContext?.();
+    session.eventSource = context?.eventSource;
+    if (!session.eventSource?.makeFirst || !session.eventSource?.removeListener) return;
+    for (const [type, event, first] of [
+      [context.eventTypes?.MESSAGE_RECEIVED, 'message-received-before', true],
+      [context.eventTypes?.MESSAGE_RECEIVED, 'message-received-after', false],
+      [context.eventTypes?.CHARACTER_MESSAGE_RENDERED, 'message-rendered', true],
+    ]) {
+      if (!type) continue;
+      const listener = id => recordStreamPhase(event, id);
+      if (first) session.eventSource.makeFirst(type, listener);
+      else session.eventSource.on(type, listener);
+      session.phaseListeners.push([type, listener, first]);
+    }
+  }
+  function stopStreamDiag() {
+    if (!streamDiag) return;
+    streamDiag.lifecycle.disconnect();
+    P.clearTimeout(streamDiag.scrollTimer);
+    doc.removeEventListener('scroll', onDiagScroll, true);
+    for (const [type, listener] of streamDiag.phaseListeners) streamDiag.eventSource.removeListener(type, listener);
+    streamDiag = null;
   }
   function streamDiagText() {
+    recordSettingsDiag();
+    recordDisplayDiag('copy');
+    if (streamDiag.generating || streamDiag.swiping) sampleStreamDiag('copy');
     const ua = P.navigator.userAgent;
-    const platform = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' :
+    const platform = /Android/.test(ua) ? 'Android' : /iPhone|iPad|iPod/.test(ua) ? 'iOS' :
       /Windows/.test(ua) ? 'Windows' : /Macintosh/.test(ua) ? 'macOS' : 'other';
     const browser = ua.match(/(?:EdgA?|Chrome|CriOS|Firefox|FxiOS|Version)\/\d+/g)?.at(-1) || 'other';
-    // Keep reports small enough to paste from a phone. Retain transitions and block removals first.
-    const rows = streamDiag.rows.slice(), display = streamDiag.display;
-    const budget = 60000 - JSON.stringify(display).length;
+    const nested = [...scopes.values()].filter(scope => scope.parent);
+    const coverage = {
+      enabled: surfaceStylesActive, framesSeen: frames.size,
+      frameStyles: nested.filter(scope => isDocument(scope.root) && scope.style?.isConnected).length,
+      shadowStyles: nested.filter(scope => !isDocument(scope.root) && scope.style?.isConnected).length,
+      inlineOverrides: [...scopes.values()].reduce((total, scope) => total + scope.inline.size, 0),
+      statusLocks: statusLocks.size, topLocks: topLocks.size,
+    };
+    const activeProfile = !EF?.src ? 'base' : EF.src.cancel === 'runuse' ? 'session-preset' :
+      String(S.bind[curTheme()] || '').startsWith('font:') ? 'theme-font' : 'theme-preset';
+    const applied = {
+      profile: activeProfile, eye: Boolean(EF?.eye),
+      colorOverrides: CKEYS.filter(key => EF?.colors[key]),
+      groups: GROUPS.map(scope => {
+        const { family, size, weight, lineHeight } = VALS[scope] || {};
+        return { scope, font: diagFontValue(family), readiness: diagFontReadiness(family), size, weight, lineHeight };
+      }),
+    };
+    const { display, phases, features, settings } = streamDiag;
+    const rows = streamDiag.rows.slice();
+    let dropped = streamDiag.dropped;
+    const limit = 59000 - JSON.stringify({ display, phases, features, settings, coverage, applied }).length;
     const sizes = rows.map(row => JSON.stringify(row).length + 1);
-    let size = sizes.reduce((sum, n) => sum + n, 0), dropped = streamDiag.dropped;
-    for (const discard of [row => row.event === 'tick' && !row.removed, () => true]) {
-      for (let i = 1; size > budget && i < rows.length - 1; i++) {
+    let size = sizes.reduce((sum, n) => sum + n, 0);
+    for (const discard of [row => row.event === 'scroll', () => true]) {
+      for (let i = 0; size > limit && i < rows.length - 1; i++) {
         if (!rows[i] || !discard(rows[i])) continue;
         rows[i] = null;
         size -= sizes[i];
@@ -3757,14 +3868,15 @@
       }
     }
     return JSON.stringify({
-      kind: 'TT-FontManager stream', schema: 2, extension: VERSION, platform, browser,
+      kind: 'TT-FontManager diagnostic', schema: 4, extension: VERSION, platform, browser,
       viewport: [P.innerWidth, P.innerHeight], pixelRatio: P.devicePixelRatio,
-      intervalMs: diagInterval, dropped, display, rows: rows.filter(Boolean),
+      scrollSampleMs: diagScrollDelay, dropped, settings, coverage, applied, features, display, phases, rows: rows.filter(Boolean),
     });
   }
 
   /* ========== 启动 ========== */
   theme(); updEnable(); updBall(); apply(); applySize(); placeBall();
+  startStreamDiag();
   themeScheme?.addEventListener?.('change', onHostScheme);
   doc.addEventListener('visibilitychange', onHostResume);
   P.addEventListener('pageshow', onHostResume);
@@ -3777,7 +3889,6 @@
     box.querySelector('#fm-ext-vt').textContent = '当前版本 v' + VERSION;
     box.querySelector('#fm-ext-sw').textContent = S.enabled ? '关闭字体管理' : '开启字体管理';
     box.querySelector('#fm-ext-ball').textContent = ballVisible() ? '关闭悬浮球' : '打开悬浮球';
-    box.querySelector('#fm-diag-start').textContent = streamDiagTimer ? '停止记录' : streamDiag ? '重新记录' : '开始记录';
     box.querySelector('#fm-diag-copy').disabled = !streamDiag;
   };
   const extMsg = t => { const n = doc.getElementById('fm-ext-msg'); if (!n) return; n.textContent = t ? ' • ' + t : ''; clearTimeout(extMsgT); if (t && !/…$/.test(t)) extMsgT = later(() => { n.textContent = ''; }, 4000); };
@@ -3798,12 +3909,12 @@
       + '<div id="fm-ext-ver" class="menu_button" style="margin:0;flex:1 1 auto;justify-content:flex-start;text-align:left;flex-wrap:wrap;cursor:default;pointer-events:none;background:transparent!important;box-shadow:none!important;border:1px solid var(--SmartThemeBorderColor, rgba(128,128,128,.4))!important"><span id="fm-ext-vt"></span><span id="fm-ext-msg" style="opacity:.75;white-space:pre-wrap"></span></div>'
       + '</div>'
       + '<details><summary>版本更新说明</summary>'
+      + '<strong>v1.9.9</strong><ul><li>生成回复时由样式表应用排版，行内样式等额外处理延后到生成结束。</li><li>诊断日志自动记录字体、排版、颜色、备份、面板和流式状态。遇到问题后可直接复制。</li></ul>'
       + '<strong>v1.9.8</strong><ul><li>状态栏可以单独选字体，支持同源前端卡。</li><li>面板和悬浮球的「跟随酒馆」配色会随深浅切换更新。</li><li>诊断日志增加状态栏字体和面板配色状态。</li></ul>'
-      + '<strong>v1.9.7</strong><ul><li>诊断区分流式生成和切换已有回复，补录结束后的短暂变化。</li><li>日志标记最近的滚动手势和界面遮挡。</li></ul></details>'
-      + '<details><summary>流式显示诊断</summary>'
-      + '<p>复现前开始记录。遇到流式少字、状态栏字体或面板配色问题后，可复制日志。日志只包含显示状态和统计。</p>'
+      + '</details>'
+      + '<details><summary>诊断日志</summary>'
+      + '<p>自动保留本页近期的功能状态和操作结果。遇到问题后，直接复制日志。</p>'
       + '<div style="display:flex;flex-wrap:wrap;gap:8px">'
-      + '<button type="button" id="fm-diag-start" class="menu_button"></button>'
       + '<button type="button" id="fm-diag-copy" class="menu_button">复制诊断日志</button>'
       + '</div><div id="fm-diag-status" role="status"></div>'
       + '<textarea id="fm-diag-log" aria-label="诊断日志" rows="4" style="width:100%;user-select:text;-webkit-user-select:text" readonly hidden></textarea></details>'
@@ -3833,27 +3944,9 @@
       extMsg(ballVisible() ? '悬浮球已打开，双击屏幕任意处可隐藏 / 显示' : '悬浮球已关闭');
     });
     const diagStatus = box.querySelector('#fm-diag-status'), diagLog = box.querySelector('#fm-diag-log');
-    box.querySelector('#fm-diag-start').addEventListener('click', () => {
-      if (streamDiagTimer) {
-        sampleStreamDiag('stop');
-        stopStreamDiag();
-        diagStatus.textContent = '记录已停止，可以复制日志。';
-      } else {
-        diagLog.hidden = true;
-        diagLog.value = '';
-        startStreamDiag();
-        diagStatus.textContent = '正在记录，可以返回聊天复现。';
-      }
-      refreshExt();
-    });
     box.querySelector('#fm-diag-copy').addEventListener('click', async () => {
       if (!streamDiag) return;
       const session = streamDiag;
-      if (streamDiagTimer) {
-        sampleStreamDiag('copy');
-        stopStreamDiag();
-      }
-      refreshExt();
       const report = streamDiagText();
       try {
         await P.navigator.clipboard.writeText(report);
@@ -3882,6 +3975,7 @@
     if (c && c !== S.lastTheme) { S.lastTheme = c; if (S.use && S.use.theme !== c) S.use = null; rec = true; save(); }
     if (c === lastTheme && !rec) return;
     lastTheme = c; apply(); theme();
+    recordFeatureDiag('host-theme', { changed: true });
     if (panel.style.display === 'flex' && !pick && (rec || S.tab === 'fonts' || S.tab === 'look' || (S.tab === 'color' && S.colorFollow))) render();
   } catch (x) {} }, 1500);
 
@@ -3889,7 +3983,6 @@
     if (stopped) return;
     stopped = true;
     stopStreamDiag();
-    streamDiag = null;
     hostPaletteObserver?.disconnect();
     if (themeFrame) P.cancelAnimationFrame(themeFrame);
     themeScheme?.removeEventListener?.('change', onHostScheme);

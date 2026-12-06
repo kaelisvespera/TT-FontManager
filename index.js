@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.11';
+  const VERSION = '1.9.12';
   let streamDiag = null;
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -3886,25 +3886,64 @@
     if (!streamDiag.ids.has(node)) streamDiag.ids.set(node, ++streamDiag.nextId);
     return streamDiag.ids.get(node);
   }
+  const diagTag = node => node ? diagBlockTags.has(node.localName) ? node.localName : 'other' : null;
   function diagReplyShape(body) {
     const list = body.children, tail = body.lastElementChild;
     const positions = list.length ? [...new Set([0, Math.floor(list.length / 2), list.length - 1])] : [];
     return {
       node: diagNodeId(body), elements: list.length, paragraphs: body.getElementsByTagName('p').length,
-      sampleNodes: positions.map(pos => ({ pos, node: diagNodeId(list[pos]) })),
-      tailTag: tail ? diagBlockTags.has(tail.localName) ? tail.localName : 'other' : null,
+      sampleNodes: positions.map(pos => ({ pos, node: diagNodeId(list[pos]), tag: diagTag(list[pos]) })),
+      tailTag: diagTag(tail),
       tailOpen: tail?.localName === 'details' ? tail.open : null,
       jsrWrapper: !!body.getElementsByClassName('TH-render')[0],
       lwbWrapper: !!body.getElementsByClassName('xiaobaix-iframe-wrapper')[0],
     };
   }
-  function diagTextLengths(context, messageId) {
+  const diagString = value => typeof value === 'string' ? value : null;
+  function diagInput(context, messageId) {
     const model = context?.chat?.[messageId];
-    const length = value => typeof value === 'string' ? value.length : null;
+    const processor = context?.streamingProcessor;
     return {
-      rawChars: length(context?.streamingProcessor?.result),
-      messageChars: length(model?.mes),
-      displayOverrideChars: length(model?.extra?.display_text),
+      model, processor, raw: diagString(processor?.result),
+      text: diagString(model?.mes), override: diagString(model?.extra?.display_text),
+    };
+  }
+  function diagTextLengths(input) {
+    return { rawChars: input.raw?.length ?? null, messageChars: input.text?.length ?? null,
+      displayOverrideChars: input.override?.length ?? null };
+  }
+  function diagSameInput(previous, input) {
+    if (!input.model || previous?.model !== input.model) return null;
+    const same = (a, b) => a === null || b === null ? null : a === b;
+    return {
+      raw: same(previous.raw, input.raw), message: same(previous.text, input.text),
+      effectiveDisplay: same(previous.override || previous.text, input.override || input.text),
+    };
+  }
+  function diagMarkup(text) {
+    if (text === null) return null;
+    const counts = { details: 0, detailsEnd: 0, backticks: 0, tildes: 0 };
+    for (const [mark] of text.matchAll(/<\/?details(?=[\s>])|`{3}|~{3}/gi)) {
+      if (mark[0] === '`') counts.backticks++;
+      else if (mark[0] === '~') counts.tildes++;
+      else if (mark[1] === '/') counts.detailsEnd++;
+      else counts.details++;
+    }
+    return counts;
+  }
+  function diagStageDetails(context, input, body) {
+    const formatter = context?.messageFormatter;
+    const hook = stage => typeof formatter?.hasHooks === 'function' && formatter.stage?.[stage]
+      ? Boolean(formatter.hasHooks(formatter.stage[stage])) : null;
+    const tail = body?.lastElementChild;
+    return {
+      formatterHooks: { beforeRegex: hook('BEFORE_REGEX'), afterRegex: hook('AFTER_REGEX'), afterMarkdown: hook('AFTER_MARKDOWN') },
+      markup: { raw: diagMarkup(input.raw), message: diagMarkup(input.text), displayOverride: diagMarkup(input.override) },
+      tailDetails: tail?.localName === 'details' ? {
+        redBird: tail.matches('[data-rbt-mesid]:is(.rbt-think,.custom-rbt-think)'),
+        umbrellaControl: !!tail.querySelector(':scope > [data-myriad-details-collapse]'),
+        paragraphs: tail.getElementsByTagName('p').length, codeBlock: !!tail.querySelector('pre > code'),
+      } : null,
     };
   }
   function findDiagReply(processor, messageId, chat) {
@@ -3928,25 +3967,104 @@
     const messageId = processor?.messageId;
     const body = findDiagReply(processor, messageId, chat);
     const family = VALS.char?.family;
+    const input = diagInput(context, messageId);
+    const reply = body ? diagReplyShape(body) : null;
+    if (event === 'scroll' && reply && input.model && processor && !processor.isFinished && !processor.isStopped) {
+      const previous = session.preview;
+      if (previous?.input.processor === processor && previous.input.model === input.model) {
+        const dropped = previous.reply.node === reply.node && reply.paragraphs < previous.reply.paragraphs;
+        const folded = previous.reply.tailTag !== 'details' && reply.tailTag === 'details' && reply.tailOpen === false;
+        if (dropped || folded) addDiagEntry('previewChanges', 12, dropped ? 'paragraph-drop' : 'closed-tail-appeared', {
+          run: diagNodeId(processor), previousMs: previous.ms, previousReply: previous.reply, reply,
+          sameInput: diagSameInput(previous.input, input), ...diagTextLengths(input),
+          ...diagStageDetails(context, input, body),
+        });
+      }
+      session.preview = { input, reply, chat, ms: Math.round(P.performance.now() - session.start) };
+    }
     addDiagEntry('rows', diagLimit, event, {
+      run: processor && input.model ? diagNodeId(processor) : null,
       generating: doc.body.dataset.generating === 'true', swiping: doc.body.dataset.swiping === 'true',
-      enabled: Boolean(S.enabled), ...diagTextLengths(context, messageId),
+      enabled: Boolean(S.enabled), ...diagTextLengths(input),
       fontSource: diagFontValue(family), fontReadiness: diagFontReadiness(family),
-      reply: body ? diagReplyShape(body) : null,
+      reply,
       mutationNode: session.reply ? diagNodeId(session.reply) : null, fontWrites: session.fontWrites,
     });
     session.reply = body;
     session.fontWrites = {};
   }
+  function clearDiagFinish(session) {
+    P.clearTimeout(session.finishTimer);
+    session.finishTimer = 0;
+    session.finish?.observer?.disconnect();
+    session.finish = null;
+    session.preview = null;
+  }
+  function observeDiagFinish(trace, body) {
+    trace.activity = { addedChildNodes: 0, removedChildNodes: 0, maxRemovedChildNodes: 0,
+      sawAriaBusy: body.getAttribute('aria-busy') === 'true' };
+    trace.collect = records => {
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          if (record.oldValue === 'true') trace.activity.sawAriaBusy = true;
+        } else {
+          trace.activity.addedChildNodes += record.addedNodes.length;
+          trace.activity.removedChildNodes += record.removedNodes.length;
+          trace.activity.maxRemovedChildNodes = Math.max(trace.activity.maxRemovedChildNodes, record.removedNodes.length);
+        }
+      }
+      if (body.getAttribute('aria-busy') === 'true') trace.activity.sawAriaBusy = true;
+    };
+    trace.observer = new P.MutationObserver(trace.collect);
+    trace.observer.observe(body, { childList: true, attributes: true, attributeFilter: ['aria-busy'], attributeOldValue: true });
+  }
+  function addDiagPhase(event, context, input, body, trace) {
+    trace.collect?.(trace.observer.takeRecords());
+    addDiagEntry('phases', 25, event, {
+      run: trace.run, reply: body ? diagReplyShape(body) : null,
+      sameInput: diagSameInput(trace.input, input), ...diagTextLengths(input),
+      ...diagStageDetails(context, input, body),
+      activity: body && trace.body === body && trace.activity ? { ...trace.activity } : null,
+    });
+    trace.input = input;
+    if (trace.activity) {
+      trace.activity.addedChildNodes = trace.activity.removedChildNodes = trace.activity.maxRemovedChildNodes = 0;
+      trace.activity.sawAriaBusy = trace.body.getAttribute('aria-busy') === 'true';
+    }
+  }
   function recordStreamPhase(event, messageId) {
-    if (!streamDiag || doc.hidden) return;
+    const session = streamDiag;
+    if (!session || doc.hidden || !Number.isInteger(messageId) || messageId < 0) return;
     const context = P.SillyTavern?.getContext?.();
     const processor = context?.streamingProcessor;
     if (processor?.messageId !== messageId || !(processor.isFinished || processor.isStopped)) return;
-    const body = findDiagReply(processor, messageId);
-    addDiagEntry('phases', 18, event, {
-      reply: body ? diagReplyShape(body) : null, ...diagTextLengths(context, messageId),
-    });
+    const input = diagInput(context, messageId);
+    if (!input.model) return;
+    let trace = session.finish;
+    const previous = session.preview?.input.processor === processor ? session.preview : null;
+    const chat = trace?.chat || previous?.chat;
+    const body = (chat?.isConnected && findDiagReply(processor, messageId, chat)) || findDiagReply(processor, messageId);
+    if (!trace || trace.processor !== processor || trace.input?.model !== input.model) {
+      clearDiagFinish(session);
+      trace = session.finish = { processor, run: diagNodeId(processor), body, chat, input: previous?.input || null };
+      if (body) observeDiagFinish(trace, body);
+      session.finishTimer = P.setTimeout(() => clearDiagFinish(session), 12000);
+    }
+    addDiagPhase(event, context, input, body, trace);
+    if (event !== 'message-rendered-after') return;
+    P.clearTimeout(session.finishTimer);
+    session.finishTimer = P.setTimeout(() => {
+      if (streamDiag === session && session.finish === trace && !doc.hidden) {
+        const latest = P.SillyTavern?.getContext?.();
+        const settled = diagInput(latest, messageId);
+        if (settled.model === input.model && (!settled.processor || settled.processor === processor)) {
+          const root = trace.body?.closest('#chat') || trace.chat;
+          const settledBody = (root?.isConnected && findDiagReply(null, messageId, root)) || findDiagReply(null, messageId);
+          addDiagPhase('render-settled', latest, settled, settledBody, trace);
+        }
+      }
+      if (session.finish === trace) clearDiagFinish(session);
+    }, 150);
   }
   function onDiagScroll(event) {
     const session = streamDiag;
@@ -3962,6 +4080,7 @@
     const generating = doc.body.dataset.generating === 'true', swiping = doc.body.dataset.swiping === 'true';
     const wasActive = session.generating || session.swiping;
     if (generating && !session.generating) {
+      clearDiagFinish(session);
       for (const [type, listener, first] of session.phaseListeners) {
         if (first) session.eventSource.makeFirst(type, listener);
         else session.eventSource.makeLast?.(type, listener);
@@ -3979,13 +4098,14 @@
       session.scrollTimer = 0;
       session.reply = null;
       session.fontWrites = {};
+      if (session.preview && !session.finishTimer) session.finishTimer = P.setTimeout(() => clearDiagFinish(session), 12000);
     }
   }
   function startStreamDiag() {
     const session = {
-      start: P.performance.now(), rows: [], display: [], phases: [], features: [],
+      start: P.performance.now(), rows: [], display: [], phases: [], features: [], previewChanges: [],
       ids: new WeakMap(), nextId: 0, reply: null, fontWrites: {}, dropped: 0,
-      generating: false, swiping: false, scrollTimer: 0, phaseListeners: [],
+      generating: false, swiping: false, scrollTimer: 0, finishTimer: 0, phaseListeners: [],
     };
     streamDiag = session;
     recordSettingsDiag();
@@ -4000,6 +4120,7 @@
       [context.eventTypes?.MESSAGE_RECEIVED, 'message-received-before', true],
       [context.eventTypes?.MESSAGE_RECEIVED, 'message-received-after', false],
       [context.eventTypes?.CHARACTER_MESSAGE_RENDERED, 'message-rendered', true],
+      [context.eventTypes?.CHARACTER_MESSAGE_RENDERED, 'message-rendered-after', false],
     ]) {
       if (!type) continue;
       const listener = id => recordStreamPhase(event, id);
@@ -4012,6 +4133,7 @@
     if (!streamDiag) return;
     streamDiag.lifecycle.disconnect();
     P.clearTimeout(streamDiag.scrollTimer);
+    clearDiagFinish(streamDiag);
     doc.removeEventListener('scroll', onDiagScroll, true);
     for (const [type, listener] of streamDiag.phaseListeners) streamDiag.eventSource.removeListener(type, listener);
     streamDiag = null;
@@ -4042,10 +4164,10 @@
         return { scope, font: diagFontValue(family), readiness: diagFontReadiness(family), size, weight, lineHeight };
       }),
     };
-    const { display, phases, features, settings } = streamDiag;
+    const { display, phases, features, settings, previewChanges } = streamDiag;
     const rows = streamDiag.rows.slice();
     let dropped = streamDiag.dropped;
-    const limit = 59000 - JSON.stringify({ display, phases, features, settings, coverage, applied }).length;
+    const limit = 59000 - JSON.stringify({ display, phases, features, settings, coverage, applied, previewChanges }).length;
     const sizes = rows.map(row => JSON.stringify(row).length + 1);
     let size = sizes.reduce((sum, n) => sum + n, 0);
     for (const discard of [row => row.event === 'scroll', () => true]) {
@@ -4059,7 +4181,7 @@
     return JSON.stringify({
       kind: 'TT-FontManager diagnostic', schema: 4, extension: VERSION, platform, browser,
       viewport: [P.innerWidth, P.innerHeight], pixelRatio: P.devicePixelRatio,
-      scrollSampleMs: diagScrollDelay, dropped, settings, coverage, applied, features, display, phases, rows: rows.filter(Boolean),
+      scrollSampleMs: diagScrollDelay, dropped, settings, coverage, applied, features, display, phases, previewChanges, rows: rows.filter(Boolean),
     });
   }
 
@@ -4098,8 +4220,8 @@
       + '<div id="fm-ext-ver" class="menu_button" style="margin:0;flex:1 1 auto;justify-content:flex-start;text-align:left;flex-wrap:wrap;cursor:default;pointer-events:none;background:transparent!important;box-shadow:none!important;border:1px solid var(--SmartThemeBorderColor, rgba(128,128,128,.4))!important"><span id="fm-ext-vt"></span><span id="fm-ext-msg" style="opacity:.75;white-space:pre-wrap"></span></div>'
       + '</div>'
       + '<details><summary>版本更新说明</summary>'
+      + '<strong>v1.9.12</strong><ul><li>流式缺段诊断自动保留段落骤减的采样，并区分生成结束前后正文和显示输入的变化。</li></ul>'
       + '<strong>v1.9.11</strong><ul><li>修复收纳进千机伞的悬浮球在窗口尺寸或位置刷新时短暂闪出的情况。</li><li>悬浮球的球身、图标、边框和圆点可一起跟随 ST 主题。</li></ul>'
-      + '<strong>v1.9.10</strong><ul><li>同源前端卡用到本地字体时，才为它准备字体。</li><li>收起或离开预览后释放闲置的本地和链接字体。</li><li>已添加的字体加载失败时，可在预览里点「重新加载」。</li></ul>'
       + '</details>'
       + '<details><summary>诊断日志</summary>'
       + '<p>自动保留本页近期的功能状态和操作结果。遇到问题后，直接复制日志。</p>'

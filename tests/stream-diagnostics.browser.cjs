@@ -104,3 +104,95 @@ test('automatically records recent feature and stream events without polling lay
     assert.ok(!raw.includes('Wrapped paragraph'));
   } finally { await browser.close(); }
 });
+
+test('keeps the first paragraph drop and distinguishes exact input changes across finish stages', async t => {
+  const browser = await chromium.launch(process.platform === 'win32' ? { channel: 'msedge' } : {});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.fulfill({
+    contentType: 'text/html',
+    body: '<div id="chat"><div class="mes last_mes" mesid="0"><div class="mes_text"></div></div></div><div id="extensions_settings"></div>',
+  }));
+  await page.goto('https://font-finish-fixture.invalid');
+  await page.clock.install();
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: false });
+    Object.defineProperty(navigator, 'clipboard', { value: { async writeText(report) { window.qaReport = report; } } });
+    const eventTypes = { MESSAGE_RECEIVED: 'received', CHARACTER_MESSAGE_RENDERED: 'rendered' };
+    const listeners = { received: [], rendered: [] };
+    const eventSource = {
+      on(type, handler) { listeners[type].push(handler); },
+      removeListener(type, handler) { listeners[type] = listeners[type].filter(current => current !== handler); },
+      makeFirst(type, handler) { this.removeListener(type, handler); listeners[type].unshift(handler); },
+      makeLast(type, handler) { this.removeListener(type, handler); listeners[type].push(handler); },
+      async emit(type) { for (const handler of [...listeners[type]]) await handler(0); },
+    };
+    const body = document.querySelector('.mes_text');
+    const model = { mes: 'private-original-AAA' };
+    body.innerHTML = '<p>private paragraph</p>'.repeat(12);
+    eventSource.on('received', () => { model.mes = model.mes.replace('AAA', 'BBB'); });
+    const context = {
+      chat: [model], eventTypes, eventSource, streamingProcessor: null,
+      messageFormatter: {
+        stage: { BEFORE_REGEX: 'before', AFTER_REGEX: 'after', AFTER_MARKDOWN: 'markdown' },
+        hasHooks: stage => stage === 'markdown',
+      },
+    };
+    window.SillyTavern = { getContext: () => context };
+    window.qaStage = {
+      start() {
+        context.streamingProcessor = { messageId: 0, messageTextDom: body, result: model.mes, isFinished: false };
+        document.body.dataset.generating = 'true';
+      },
+      scroll() { document.querySelector('#chat').dispatchEvent(new Event('scroll')); },
+      collapse() {
+        context.streamingProcessor.result += '<details><summary>private summary</summary>';
+        model.mes += '<details><summary>private summary</summary>';
+        body.innerHTML = '<p>private paragraph</p>'.repeat(3) +
+          '<details class="custom-rbt-think" data-rbt-mesid="0"><summary>private summary</summary><p>inner private</p></details>';
+      },
+      async finish() {
+        context.streamingProcessor.isFinished = true;
+        // Mimic a content processor briefly marking this same live body as pending.
+        await eventSource.emit('received');
+        body.replaceChildren();
+        body.setAttribute('aria-busy', 'true');
+        body.innerHTML = '<p>finished private</p>'.repeat(12);
+        body.removeAttribute('aria-busy');
+        eventSource.on('rendered', () => setTimeout(() => body.append(document.createElement('p')), 0));
+        await eventSource.emit('rendered');
+        context.streamingProcessor = null;
+        document.body.dataset.generating = 'false';
+      },
+    };
+  });
+  await page.addScriptTag({ path: path.join(__dirname, '..', 'index.js') });
+  await page.evaluate(() => qaStage.start());
+  await page.evaluate(() => qaStage.scroll());
+  await page.clock.fastForward(800);
+  await page.evaluate(() => { qaStage.collapse(); qaStage.scroll(); });
+  await page.clock.fastForward(800);
+  await page.evaluate(() => qaStage.finish());
+  await page.clock.fastForward(200);
+  await page.evaluate(() => document.querySelector('#fm-diag-copy').click());
+  const exported = await page.evaluate(() => qaReport);
+  const log = JSON.parse(exported);
+  assert.equal(log.rows.filter(row => row.event === 'scroll').length, 2);
+  assert.equal(log.previewChanges.length, 1);
+  const change = log.previewChanges[0];
+  assert.equal(change.event, 'paragraph-drop');
+  assert.equal(change.previousReply.paragraphs, 12);
+  assert.equal(change.reply.paragraphs, 4);
+  assert.deepEqual(change.tailDetails, { redBird: true, umbrellaControl: false, paragraphs: 1, codeBlock: false });
+  assert.deepEqual(change.formatterHooks, { beforeRegex: false, afterRegex: false, afterMarkdown: true });
+  assert.equal(change.markup.message.details, 1);
+  assert.deepEqual(log.phases.map(phase => phase.event),
+    ['message-received-before', 'message-received-after', 'message-rendered', 'message-rendered-after', 'render-settled']);
+  assert.equal(log.phases[0].messageChars, log.phases[1].messageChars);
+  assert.equal(log.phases[1].sameInput.message, false);
+  assert.equal(log.phases[1].sameInput.raw, true);
+  assert.equal(log.phases[2].activity.sawAriaBusy, true);
+  assert.ok(log.phases[2].activity.addedChildNodes > 0);
+  assert.equal(log.phases.at(-1).reply.paragraphs, 13);
+  assert.ok(!exported.includes('private'));
+});

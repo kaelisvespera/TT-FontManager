@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.10';
+  const VERSION = '1.9.11';
   let streamDiag = null;
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1989,16 +1989,25 @@
     v.okbg = toHex(mixA(parseC(v.bg), parseC(v.fg), 0.12));
     return v;
   }
-  /* 悬浮球配色：跟随酒馆时按当前美化自动取色，否则用自己选的颜色（默认白色） */
+  /* 悬浮球的主题配色与手动配色各自保留。 */
   function ballCols(followed) {
-    let bbg = '', bfg = '';
     if (S.ui.ballFollow) {
-      const palette = followed === undefined ? followVars() : followed;
-      if (palette) { bbg = palette.bg; bfg = palette.fg; }
+      const palette = (followed === undefined ? followVars() : followed) || (themeScheme?.matches ? THEMES.dark : THEMES.white);
+      return {
+        bg: palette.bg, fg: palette.fg, icon: palette.fg,
+        ring: `var(--SmartThemeBorderColor,${palette.line})`,
+        on: `var(--SmartThemeQuoteColor,${palette.acc})`, off: palette.sub, dotBorder: palette.bg,
+      };
     }
-    if (!bbg) { const c = parseC(S.ui.ballColor) || [255, 255, 255, 1]; bbg = toHex(c); bfg = lumA(c) > 0.55 ? '#18181b' : '#ffffff'; }
-    const ic = parseC(S.ui.ballIconColor), B = parseC(bbg), F = parseC(bfg);
-    return { bg: bbg, fg: bfg, icon: ic ? toHex(ic) : bfg, ring: toHex(mixA(B, F, 0.1)), on: lum(bbg) > 0.55 ? '#18181b' : '#ffffff', off: toHex(mixA(B, F, 0.25)) };
+    const base = parseC(S.ui.ballColor) || [255, 255, 255, 1], bg = toHex(base);
+    const fg = lumA(base) > 0.55 ? '#18181b' : '#ffffff', ink = parseC(fg);
+    const color = (value, fallback) => { const parsed = parseC(value); return parsed ? toHex(parsed) : fallback; };
+    return {
+      bg, fg, icon: color(S.ui.ballIconColor, fg),
+      ring: color(S.ui.ballBorderColor, toHex(mixA(base, ink, 0.1))),
+      on: color(S.ui.ballDot, fg), off: color(S.ui.ballDotOff, toHex(mixA(base, ink, 0.25))),
+      dotBorder: color(S.ui.ballDotBorderColor, bg),
+    };
   }
   function paintPanelTheme(v) {
     for (const k in v) panel.style.setProperty('--' + k, v[k]);
@@ -2012,12 +2021,10 @@
     if (dn) dn.innerHTML = lum(v.bg) < 0.5 ? IC.sun : IC.moon;
   }
   function paintBallTheme(bc) {
-    const bcl = parseC(S.ui.ballBorderColor), dcl = parseC(S.ui.ballDot), dof = parseC(S.ui.ballDotOff);
-    btn.style.setProperty('--bbg', bc.bg); btn.style.setProperty('--bfg', bc.fg); btn.style.setProperty('--bic', bc.icon);
-    btn.style.setProperty('--bring', bcl ? toHex(bcl) : bc.ring);
-    btn.style.setProperty('--bon', dcl ? toHex(dcl) : bc.on);
-    btn.style.setProperty('--boff', dof ? toHex(dof) : bc.off);
-    { const dbc = parseC(S.ui.ballDotBorderColor); if (dbc) btn.style.setProperty('--bdb', toHex(dbc)); else btn.style.removeProperty('--bdb'); }
+    const values = { '--bbg': bc.bg, '--bfg': bc.fg, '--bic': bc.icon, '--bring': bc.ring, '--bon': bc.on, '--boff': bc.off, '--bdb': bc.dotBorder };
+    for (const [name, value] of Object.entries(values)) {
+      if (btn.style.getPropertyValue(name) !== value) btn.style.setProperty(name, value);
+    }
   }
   const followsHostTheme = () => S.ui.bg === 'follow' || S.ui.ballFollow;
   function theme() {
@@ -2068,10 +2075,7 @@
         const v = themeVars(palette);
         if (v.bg !== panel.style.getPropertyValue('--bg') || v.fg !== panel.style.getPropertyValue('--fg')) paintPanelTheme(v);
       }
-      if (S.ui.ballFollow) {
-        const v = ballCols(palette);
-        if (v.bg !== btn.style.getPropertyValue('--bbg') || v.fg !== btn.style.getPropertyValue('--bfg')) paintBallTheme(v);
-      }
+      if (S.ui.ballFollow) paintBallTheme(ballCols(palette));
       recordDisplayDiag(reason);
     });
   }
@@ -2723,19 +2727,20 @@
 
   /* ----- 设置 ----- */
   function tabLook() {
-    const fb = followVars(), U = S.ui, F = U.fold, bcl = ballCols();
+    const fb = followVars(), U = S.ui, F = U.fold, bcl = ballCols(fb);
     const bgs = [['gray', '灰白', '#f4f4f5'], ['white', '纯白', '#ffffff'], ['dark', '深色', '#1b1b1d'], ['follow', '跟随酒馆', fb ? fb.bg : '#999999'], ['custom', '自定义', U.custom]];
     const uirow = (k, lb) => `<div class="fm-prw" data-ui="${k}"><span class="fm-pl">${lb}</span><input type="number" inputmode="decimal" step="1" placeholder="${UD[k]}${UNIT[k]}" value="${U[k] ?? ''}"><button class="fm-ib sm" data-act="uirs" data-k="${k}">${IC.reset}</button></div>`;
     const secRow = (k, lb) => `<div class="fm-prw" data-act="fold" data-k="${k}" style="cursor:pointer"><span class="fm-pl">${lb}</span>${F[k] ? IC.chevR : IC.chevD}</div>`;
     const crow = (attr, lb, v, ph, rs, dflt) => `<div class="fm-prw" ${attr}="1"><span class="fm-pl">${lb}</span>${colorCtl(v, ph, dflt)}<button class="fm-ib sm" data-act="${rs}">${IC.reset}</button></div>`;
     const sec = (k, lb, inner) => secRow(k, lb) + (F[k] ? '' : inner);
     const shapes = `<div class="fm-shps">${SHAPES.map(([k, n]) => `<span class="fm-shp ${U.ballShape === k ? 'on' : ''}" data-act="ballshape" data-v="${k}" title="${n}"><svg viewBox="-8 -8 116 116"><g>${ballShapeEl(k)}</g></svg></span>`).join('')}</div>`;
-    const colorIn = crow('data-ballc', '色号', U.ballColor, bcl.bg, 'ballcrs', bcl.bg) + `<div class="fm-prw"><span class="fm-pl">跟随酒馆</span>${swH('ballfollow', U.ballFollow)}</div>`;
-    const borderIn = `<div class="fm-prw"><span class="fm-pl">开启边框</span>${swH('ballborder', U.ballBorder)}</div><div class="${U.ballBorder ? '' : 'fm-dim'}">${crow('data-ballb', '边框颜色', U.ballBorderColor, bcl.ring, 'ballbcrs', bcl.ring)}</div>`;
-    const dotIn = `<div class="fm-prw"><span class="fm-pl">开启圆点</span>${swH('balldoton', U.ballDotOn)}</div><div class="${U.ballDotOn ? '' : 'fm-dim'}">${crow('data-balld', '激活颜色', U.ballDot, bcl.on, 'balldcrs', bcl.on)}${crow('data-balldo', '未激活颜色', U.ballDotOff, bcl.off, 'balldocrs', bcl.off)}</div>
-      <div class="${U.ballDotOn ? '' : 'fm-dim'}"><div class="fm-prw"><span class="fm-pl">圆点边框</span>${swH('balldotborder', U.ballDotBorder)}</div><div class="${U.ballDotBorder ? '' : 'fm-dim'}">${crow('data-balldb', '边框颜色', U.ballDotBorderColor, bcl.bg, 'balldbcrs', bcl.bg)}</div></div>`;
+    const ballColorRow = (...args) => U.ballFollow ? '' : crow(...args);
+    const colorIn = ballColorRow('data-ballc', '色号', U.ballColor, bcl.bg, 'ballcrs', bcl.bg);
+    const borderIn = `<div class="fm-prw"><span class="fm-pl">开启边框</span>${swH('ballborder', U.ballBorder)}</div><div class="${U.ballBorder ? '' : 'fm-dim'}">${ballColorRow('data-ballb', '边框颜色', U.ballBorderColor, bcl.ring, 'ballbcrs', bcl.ring)}</div>`;
+    const dotIn = `<div class="fm-prw"><span class="fm-pl">开启圆点</span>${swH('balldoton', U.ballDotOn)}</div><div class="${U.ballDotOn ? '' : 'fm-dim'}">${ballColorRow('data-balld', '激活颜色', U.ballDot, bcl.on, 'balldcrs', bcl.on)}${ballColorRow('data-balldo', '未激活颜色', U.ballDotOff, bcl.off, 'balldocrs', bcl.off)}</div>
+      <div class="${U.ballDotOn ? '' : 'fm-dim'}"><div class="fm-prw"><span class="fm-pl">圆点边框</span>${swH('balldotborder', U.ballDotBorder)}</div><div class="${U.ballDotBorder ? '' : 'fm-dim'}">${ballColorRow('data-balldb', '边框颜色', U.ballDotBorderColor, bcl.dotBorder, 'balldbcrs', bcl.dotBorder)}</div></div>`;
     const icons = `<div class="fm-shps">${BICONS.map(([k, n]) => `<span class="fm-ico ${U.ballIcon === k ? 'on' : ''}" data-act="ballicon" data-v="${k}" title="${n}">${ballIconSvg(k, U.ballIconSolid)}</span>`).join('')}</div>` + seg([['hollow', '空心'], ['solid', '实心']], 'iconstyle', U.ballIconSolid ? 'solid' : 'hollow');
-    const iconIn = icons + uirow('ballIconSize', '大小') + crow('data-ballic', '颜色', U.ballIconColor, bcl.icon, 'balliccrs', bcl.icon);
+    const iconIn = icons + uirow('ballIconSize', '大小') + ballColorRow('data-ballic', '颜色', U.ballIconColor, bcl.icon, 'balliccrs', bcl.icon);
     const pfRow = `<div class="fm-sel" data-act="pick" data-u="pf"><span class="fl">字体</span><span class="fp" style="font-family:${fam1(U.pf)}">${esc(U.pf ? fontName(U.pf) : '系统默认')}</span>${IC.chevR}</div>`;
     return `<div class="fm-lb">面板颜色</div>
       <div class="fm-card"><div class="fm-bgs">${bgs.map(([k, n, c]) => `<div class="fm-bgo ${U.bg === k ? 'on' : ''}" data-act="bg" data-v="${k}"><div class="sq" style="background:${c}"></div>${n}</div>`).join('')}</div>
@@ -2748,9 +2753,10 @@
       <div class="fm-lb">悬浮球</div>
       <div class="fm-card">
         <div class="fm-prw"><span class="fm-pl">开启悬浮球</span>${swH('ballsw', U.ball && !U.ballHidden)}</div>
+        <div class="fm-prw"><span class="fm-pl">跟随 ST 主题</span>${swH('ballfollow', U.ballFollow, '悬浮球跟随 ST 主题')}</div>
         ${sec('ballSizeSec', '大小', uirow('ballSize', '数值'))}
         ${sec('ballShape', '形状', shapes)}
-        ${sec('ballColorSec', '颜色', colorIn)}
+        ${U.ballFollow ? '' : sec('ballColorSec', '球身颜色', colorIn)}
         ${sec('ballTrSec', '透明度', uirow('ballTr', '数值'))}
         ${sec('ballBorderSec', '边框', borderIn)}
         ${sec('ballDotSec', '圆点', dotIn)}
@@ -3299,7 +3305,10 @@
     else if (a === 'balldotborder') { if (!S.ui.ballDotOn) return; S.ui.ballDotBorder = !S.ui.ballDotBorder; updBall(); save(); render(); }
     else if (a === 'balldbcrs') { S.ui.ballDotBorderColor = ''; theme(); save(); render(); }
 
-    else if (a === 'ballfollow') { S.ui.ballFollow = !S.ui.ballFollow; if (S.ui.ballFollow) S.ui.ballColor = ''; theme(); save(); render(); }
+    else if (a === 'ballfollow') {
+      S.ui.ballFollow = !S.ui.ballFollow; theme(); save(); render();
+      $('[data-act="ballfollow"]')?.focus({ preventScroll: true });
+    }
     else if (a === 'ballshape') { S.ui.ballShape = t.dataset.v; updBall(); keepBall(); save(); render(); }
     else if (a === 'exscope') { exScope = t.dataset.v; render(); }
     else if (a === 'doexport') { ask('备份', exScope === 'all' ? '是否导出管理器的所有内容？' : '是否导出当前字体配方？', '导出', false, () => { exportScope(exScope).catch(() => toast('导出失败')); }); }
@@ -3484,7 +3493,7 @@
       else if (cr.dataset.balld) { S.ui.ballDot = v; theme(); }
       else if (cr.dataset.balldo) { S.ui.ballDotOff = v; theme(); }
       else if (cr.dataset.ballic) { S.ui.ballIconColor = v; theme(); }
-      else if (cr.dataset.ballc) { S.ui.ballColor = v; if (v && S.ui.ballFollow) { S.ui.ballFollow = false; const fsw = SR.querySelector('[data-act="ballfollow"]'); if (fsw) fsw.classList.remove('on'); } theme(); }
+      else if (cr.dataset.ballc) { S.ui.ballColor = v; theme(); }
       else { S.ui.fc = v; theme(); }
       saveSoon(); return;
     }
@@ -3542,7 +3551,14 @@
 
   /* ========== 位置 / 拖动（静止时用 left/top，避免文字发糊；拖动时用 transform） ========== */
   const pp = { x: 0, y: 0 }, bp = { x: 0, y: 0 };
+  function dockOwnsBall() {
+    // 千机伞接管原球的定位和命中区域，移出后会还原这两个属性。
+    return btn.style.getPropertyValue('pointer-events') === 'none' &&
+      btn.style.getPropertyPriority('pointer-events') === 'important' &&
+      btn.style.getPropertyPriority('visibility') === 'important';
+  }
   function put(el, o, x, y) {
+    if (el === btn && dockOwnsBall()) return;
     const w = el.offsetWidth || (el === btn ? uiVal('ballSize') : 0), h = el.offsetHeight || (el === btn ? uiVal('ballSize') : 0);
     o.x = Math.round(clamp(x, 4, Math.max(4, P.innerWidth - w - 4)));
     o.y = Math.round(clamp(y, 4, Math.max(4, P.innerHeight - h - 4)));
@@ -3564,23 +3580,36 @@
     const y = p.y != null ? p.y : P.innerHeight - 160;
     put(btn, bp, x, y);
   }
-  const keepBall = () => put(btn, bp, bp.x, bp.y);
+  function adoptBallDrop() {
+    const { style } = btn;
+    if (style.getPropertyPriority('left') !== 'important' || style.getPropertyPriority('top') !== 'important') return;
+    if (!style.left.endsWith('px') || !style.top.endsWith('px')) return;
+    bp.x = parseFloat(style.left);
+    bp.y = parseFloat(style.top);
+  }
+  function keepBall() {
+    if (dockOwnsBall()) return;
+    adoptBallDrop();
+    put(btn, bp, bp.x, bp.y);
+  }
 
   /* zone: 0 不可拖；1 立即拖；2 长按后拖 */
   function makeDrag(el, o, zone, onSave, onTap) {
     const mg = 4;
     let down = false, drag = false, lp = false, timer = 0, sx = 0, sy = 0, ox = 0, oy = 0, w = 0, h = 0, vw = 0, vh = 0, nx = 0, ny = 0, raf = 0, pid = 0;
+    const externallyPlaced = () => el === btn && dockOwnsBall();
     const begin = () => { drag = true; el.classList.add('fm-dragging'); try { el.setPointerCapture(pid); } catch (x) {} };
     el.addEventListener('pointerdown', e => {
-      if (e.button > 0 || down) return;
+      if (e.button > 0 || down || externallyPlaced()) return;
       const z = zone((e.composedPath && e.composedPath()[0]) || e.target); if (!z) return;
+      if (el === btn) adoptBallDrop();
       down = true; drag = false; lp = z === 2; pid = e.pointerId; sx = e.clientX; sy = e.clientY; ox = o.x; oy = o.y;
       if (z === 1) { try { el.setPointerCapture(pid); } catch (x) {} }
       w = el.offsetWidth; h = el.offsetHeight; vw = P.innerWidth; vh = P.innerHeight; nx = ox; ny = oy;
       if (lp) timer = P.setTimeout(() => { timer = 0; if (down && !drag) { begin(); try { P.navigator.vibrate && P.navigator.vibrate(8); } catch (x) {} } }, 380);
     });
     el.addEventListener('pointermove', e => {
-      if (!down || e.pointerId !== pid) return;
+      if (!down || e.pointerId !== pid || externallyPlaced()) return;
       const dx = e.clientX - sx, dy = e.clientY - sy;
       if (!drag) {
         if (dx * dx + dy * dy < (lp ? 100 : 36)) return;
@@ -3588,7 +3617,10 @@
         begin();
       }
       nx = Math.round(clamp(ox + dx, mg, Math.max(mg, vw - w - mg))); ny = Math.round(clamp(oy + dy, mg, Math.max(mg, vh - h - mg)));
-      if (!raf) raf = P.requestAnimationFrame(() => { raf = 0; el.style.transform = `translate(${nx - ox}px,${ny - oy}px)`; });
+      if (!raf) raf = P.requestAnimationFrame(() => {
+        raf = 0;
+        if (!externallyPlaced()) el.style.transform = `translate(${nx - ox}px,${ny - oy}px)`;
+      });
     });
     const finish = ok => {
       if (!down) return; down = false; clearTimeout(timer); timer = 0;
@@ -3597,6 +3629,7 @@
       try { el.releasePointerCapture(pid); } catch (x) {}
       if (drag) {
         drag = false;
+        if (externallyPlaced()) return;
         el.style.left = nx + 'px'; el.style.top = ny + 'px'; el.style.transform = '';
         const r = { x: nx, y: ny };
         o.x = nx; o.y = ny;
@@ -3704,7 +3737,7 @@
 
   /* 双击屏幕任意处：隐藏 / 显示悬浮球（仅在已开启悬浮球时有效） */
   const toggleBallVis = () => {
-    if (!S.ui.ball || Date.now() - hideAt < 700) return;
+    if (!S.ui.ball || dockOwnsBall() || Date.now() - hideAt < 700) return;
     hideAt = Date.now(); S.ui.ballHidden = !S.ui.ballHidden; save(); updBall();
     if (!S.ui.ballHidden) placeBall();
     refreshLookTab();
@@ -4065,8 +4098,8 @@
       + '<div id="fm-ext-ver" class="menu_button" style="margin:0;flex:1 1 auto;justify-content:flex-start;text-align:left;flex-wrap:wrap;cursor:default;pointer-events:none;background:transparent!important;box-shadow:none!important;border:1px solid var(--SmartThemeBorderColor, rgba(128,128,128,.4))!important"><span id="fm-ext-vt"></span><span id="fm-ext-msg" style="opacity:.75;white-space:pre-wrap"></span></div>'
       + '</div>'
       + '<details><summary>版本更新说明</summary>'
+      + '<strong>v1.9.11</strong><ul><li>修复收纳进千机伞的悬浮球在窗口尺寸或位置刷新时短暂闪出的情况。</li><li>悬浮球的球身、图标、边框和圆点可一起跟随 ST 主题。</li></ul>'
       + '<strong>v1.9.10</strong><ul><li>同源前端卡用到本地字体时，才为它准备字体。</li><li>收起或离开预览后释放闲置的本地和链接字体。</li><li>已添加的字体加载失败时，可在预览里点「重新加载」。</li></ul>'
-      + '<strong>v1.9.9</strong><ul><li>生成回复时由样式表应用排版，行内样式等额外处理延后到生成结束。</li><li>诊断日志自动记录字体、排版、颜色、备份、面板和流式状态。遇到问题后可直接复制。</li></ul>'
       + '</details>'
       + '<details><summary>诊断日志</summary>'
       + '<p>自动保留本页近期的功能状态和操作结果。遇到问题后，直接复制日志。</p>'

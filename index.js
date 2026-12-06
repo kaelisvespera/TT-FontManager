@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.9';
+  const VERSION = '1.9.10';
   let streamDiag = null;
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -394,91 +394,119 @@
     if (s === 'true' || (b[0] === 0 && b[1] === 1 && b[2] === 0 && b[3] === 0)) return 'ttf';
     return '';
   }
-  async function mountFace(e, source) {
+  async function mountFace(e, source, valid = () => !stopped) {
     try {
-      const old = faces.get(e.id); if (old) { try { doc.fonts.delete(old); } catch (x) {} }
       const face = new P.FontFace(e.family, source);
       await face.load();
-      if (stopped) return false;
-      doc.fonts.add(face); faces.set(e.id, face); errs.delete(e.id);
+      if (!valid()) return false;
+      doc.fonts.add(face);
+      const old = faces.get(e.id);
+      if (old) doc.fonts.delete(old);
+      faces.set(e.id, face); errs.delete(e.id);
       if (streamDiag) recordFeatureDiag('font-load', { source: diagFontKind(e), outcome: 'loaded' });
       return true;
     } catch (err) {
-      errs.set(e.id, '加载失败：' + ((err && err.message) ? err.message : '链接无效 / 跨域限制 / 格式不支持'));
-      if (streamDiag) recordFeatureDiag('font-load', { source: diagFontKind(e), outcome: 'failed' });
+      if (valid()) {
+        errs.set(e.id, '加载失败：' + ((err && err.message) ? err.message : '链接无效 / 跨域限制 / 格式不支持'));
+        if (streamDiag) recordFeatureDiag('font-load', { source: diagFontKind(e), outcome: 'failed' });
+      }
       return false;
     }
   }
-  async function mountFile(e) {
+  async function mountFile(e, valid = () => !stopped) {
     try {
       const v = await readFontFile(e.id);
       if (!v) throw new Error('本地字体数据已丢失，请重新上传');
       const buf = v.arrayBuffer ? await v.arrayBuffer() : v;
-      return await mountFace(e, buf);
+      return await mountFace(e, buf, valid);
     } catch (err) {
-      errs.set(e.id, (err && err.message) || '本地字体读取失败');
-      recordFeatureDiag('font-load', { source: 'file', outcome: 'read-failed' });
+      if (valid()) {
+        errs.set(e.id, (err && err.message) || '本地字体读取失败');
+        recordFeatureDiag('font-load', { source: 'file', outcome: 'read-failed' });
+      }
       return false;
     }
   }
-  const mountUrl = e => mountFace(e, `url(${JSON.stringify(e.url)})`);
+  const mountUrl = (e, valid) => mountFace(e, `url(${JSON.stringify(e.url)})`, valid);
 
   const famsFromText = t => { const s = new Set(); for (const m of String(t).matchAll(/@font-face\s*\{[^}]*?font-family\s*:\s*([^;}]+)/gi)) s.add(m[1].replace(/["']/g, '').trim()); return [...s]; };
   const absUrls = (t, base) => t.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (m, q, u) => /^(data:|https?:|\/\/|blob:)/i.test(u) ? m : `url("${new URL(u, base).href}")`);
   const onlyFace = t => (String(t || '').match(/@font-face\s*\{[^}]*\}/gi) || []).join('\n');
-  async function fetchCss(href, depth = 0) {
-    const r = await P.fetch(href, { mode: 'cors', credentials: 'omit' });
+  const cssLoadTimeout = 8000;
+  async function fetchCss(href, depth = 0, signal) {
+    const r = await P.fetch(href, { mode: 'cors', credentials: 'omit', signal });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     let t = absUrls(await r.text(), r.url || href);
     if (depth < 2) {
       const re = /@import\s+(?:url\()?\s*["']?([^"')\s;]+)["']?\s*\)?[^;]*;/gi;
       for (const m of [...t.matchAll(re)]) {
-        let sub = ''; try { sub = await fetchCss(new URL(m[1], href).href, depth + 1); } catch (x) {}
+        let sub = ''; try { sub = await fetchCss(new URL(m[1], href).href, depth + 1, signal); } catch (x) {}
         t = t.replace(m[0], sub);
       }
     }
     return t;
   }
   function linkFallback(e, href) {
-    /* 无法跨域读取时：先尝试带 crossorigin 加载并只提取 @font-face；读不到就丢弃，绝不把整份样式表挂到页面上 */
-    const l = doc.createElement('link');
-    l.rel = 'stylesheet'; l.href = href; l.crossOrigin = 'anonymous'; l.media = 'not all'; l.dataset.fmFont = e.id;
-    const drop = msg => {
-      try { l.remove(); } catch (x) {}
-      errs.set(e.id, msg);
-      if (streamDiag) recordFeatureDiag('font-css', { source: diagFontKind(e), outcome: 'fallback-failed' });
-      UPDATE_UI();
-    };
-    l.onload = () => {
-      if (stopped) { l.remove(); return; }
-      let css = '';
-      try { for (const r of l.sheet.cssRules) { if (r.type === 5) css += r.cssText + '\n'; } }
-      catch (x) { return drop('该样式链接不允许跨域读取，已为安全起见忽略；请改用字体文件或纯字体链接'); }
-      try { l.remove(); } catch (x) {}
-      if (!css) return drop('样式链接里没有找到 @font-face');
-      css = absUrls(css, href);
-      const st = doc.createElement('style'); st.dataset.fmFont = e.id; st.textContent = css; doc.head.appendChild(st);
-      if (streamDiag) recordFeatureDiag('font-css', { source: diagFontKind(e), outcome: 'fallback-registered' });
-      FACE.set(e.id, (FACE.get(e.id) || '') + '\n' + css); try { langSync(); } catch (x) {}
-      try { const set = new Set(e.fams || []); famsFromText(css).forEach(n => set.add(n)); e.fams = [...set]; } catch (x) {}
-      if (e.auto && e.fams && e.fams.length) { e.name = e.fams[0]; e.def = e.fams[0]; }
-      save(); apply(); UPDATE_UI();
-    };
-    l.onerror = () => drop('样式链接加载失败');
-    doc.head.appendChild(l);
+    // 备用链接只用于读取字体声明，不应用整张样式表。
+    return new Promise(resolve => {
+      const link = doc.createElement('link');
+      link.rel = 'stylesheet'; link.href = href; link.crossOrigin = 'anonymous'; link.media = 'not all'; link.dataset.fmFont = e.id;
+      const finish = (css, error = '') => {
+        P.clearTimeout(timer);
+        link.onload = link.onerror = null;
+        link.remove();
+        resolve({ css, error });
+      };
+      const timer = P.setTimeout(() => finish('', '样式链接加载超时'), cssLoadTimeout);
+      link.onload = () => {
+        try {
+          const css = [...link.sheet.cssRules].filter(rule => rule.type === 5).map(rule => rule.cssText).join('\n');
+          if (css) finish(absUrls(css, href));
+          else finish('', '样式链接里没有找到 @font-face');
+        } catch (x) { finish('', '无法读取样式链接，请检查地址或改用字体文件'); }
+      };
+      link.onerror = () => finish('', '样式链接加载失败');
+      doc.head.appendChild(link);
+    });
   }
-  async function mountCss(e) {
+  async function mountCss(e, valid = () => !stopped) {
     const texts = [...(e.styles || [])];
+    let error = '';
     for (const h of (e.links || [])) {
-      try { texts.push(await fetchCss(h)); } catch (x) { if (!stopped) linkFallback(e, h); }
+      if (!valid()) return false;
+      const abort = new P.AbortController();
+      const timer = P.setTimeout(() => abort.abort(), cssLoadTimeout);
+      try { texts.push(await fetchCss(h, 0, abort.signal)); }
+      catch (x) {
+        if (!valid()) return false;
+        if (abort.signal.aborted) error = '样式链接加载超时';
+        else {
+          const fallback = await linkFallback(e, h);
+          if (fallback.css) texts.push(fallback.css);
+          else error = fallback.error;
+        }
+      } finally { P.clearTimeout(timer); }
     }
-    if (stopped) return false;
+    if (!valid()) return false;
     /* 安全处理：导入的样式表里只保留 @font-face，其余规则（body、*、弹窗等）全部丢弃，避免影响其他插件 */
-    const cleaned = texts.map(onlyFace).filter(Boolean).map(css => absUrls(css, doc.baseURI));
-    if (streamDiag) recordFeatureDiag('font-css', { source: diagFontKind(e), outcome: cleaned.length ? 'registered' : 'no-local-rules' });
-    for (const t of cleaned) { const st = doc.createElement('style'); st.dataset.fmFont = e.id; st.textContent = t; doc.head.appendChild(st); }
-    FACE.set(e.id, (FACE.get(e.id) || '') + '\n' + cleaned.join('\n'));
-    const set = new Set(e.fams || []); cleaned.forEach(t => famsFromText(t).forEach(n => set.add(n)));
+    const css = texts.map(onlyFace).filter(Boolean).map(text => absUrls(text, doc.baseURI)).join('\n');
+    if (!css) {
+      errs.set(e.id, error || '样式中没有找到 @font-face');
+      if (streamDiag) recordFeatureDiag('font-css', { source: diagFontKind(e), outcome: 'failed' });
+      return false;
+    }
+    let st = doc.head.querySelector(`style[data-fm-font="${P.CSS.escape(e.id)}"]`);
+    if (!st) {
+      st = doc.createElement('style');
+      st.dataset.fmFont = e.id;
+      doc.head.appendChild(st);
+    }
+    if (st.textContent !== css) st.textContent = css;
+    FACE.set(e.id, css);
+    if (error) errs.set(e.id, '部分字体未加载：' + error);
+    else errs.delete(e.id);
+    if (streamDiag) recordFeatureDiag('font-css', { source: diagFontKind(e), outcome: error ? 'partial' : 'registered' });
+    const set = new Set(e.fams || []); famsFromText(css).forEach(n => set.add(n));
     e.fams = [...set];
     if (e.auto && e.fams.length) { e.name = e.fams[0]; e.def = e.fams[0]; }
     return true;
@@ -488,14 +516,20 @@
     const ps = famOf(e).map(n => { try { return doc.fonts.load(`16px "${n}"`, sampleText() || '字').catch(() => {}); } catch (x) { return null; } });
     Promise.all(ps).then(UPDATE_UI);
   }
-  function unmount(e) {
-    try { loaded.delete(e.id); loading.delete(e.id); } catch (x) {}
+  function clearFontRuntime(e) {
+    loaded.delete(e.id); loading.delete(e.id);
+    checkedPreviewCss.delete(e.id);
     releaseFontUrl(e.id);
     const f = faces.get(e.id); if (f) { try { doc.fonts.delete(f); } catch (x) {} faces.delete(e.id); }
-    doc.querySelectorAll(`[data-fm-font="${e.id}"]`).forEach(n => n.remove());
-    errs.delete(e.id); mem.delete(e.id); FACE.delete(e.id);
+    doc.querySelectorAll(`[data-fm-font="${P.CSS.escape(e.id)}"]`).forEach(n => n.remove());
+    errs.delete(e.id); FACE.delete(e.id);
   }
-  const mount = e => e.kind === 'file' ? mountFile(e) : e.kind === 'url' ? mountUrl(e) : mountCss(e);
+  function unmount(e) {
+    clearFontRuntime(e);
+    mem.delete(e.id);
+    previewFaces.delete(e.id);
+  }
+  const mount = (e, valid) => e.kind === 'file' ? mountFile(e, valid) : e.kind === 'url' ? mountUrl(e, valid) : mountCss(e, valid);
 
   /* 只加载正在使用或展开预览的字体，限制并发以免大字体库拖慢启动。 */
   const loaded = new Set(), loading = new Map(), mq = []; let mrun = 0;
@@ -510,19 +544,28 @@
   function ensureMounted(e) {
     if (loaded.has(e.id) || faces.has(e.id)) return Promise.resolve(!errs.has(e.id));
     if (loading.has(e.id)) return loading.get(e.id);
-    const p = new Promise(res => { mq.push(() => mount(e).catch(() => false).then(res)); pump(); }).then(ok => {
+    const valid = () => !stopped && loading.get(e.id) === p && (isBI(e) || S.fonts.includes(e));
+    const p = new Promise(res => {
+      mq.push(() => Promise.resolve().then(() => valid() && mount(e, valid)).catch(() => false).then(res));
+    }).then(ok => {
+      if (!valid()) return false;
       loading.delete(e.id);
-      if (stopped) return false;
-      if (!isBI(e) && !S.fonts.some(f => f.id === e.id)) { try { unmount(e); } catch (x) {} return false; }
       loaded.add(e.id);
+      if (!ok && !errs.has(e.id)) errs.set(e.id, '字体加载失败');
       if (lazyKind(e)) { saveSoon(); applySoon(); }
+      if (previewFaces.has(e.id)) schedulePreviewRelease();
       refreshFontsSoon();
       return ok;
     });
-    loading.set(e.id, p); return p;
+    loading.set(e.id, p); pump(); return p;
+  }
+  function addFontRef(ids, value) {
+    if (typeof value !== 'string') return;
+    if (value.startsWith('f:')) ids.add(value.slice(2));
+    else if (value.startsWith('p:')) ids.add('bi-' + value.slice(2));
   }
   function usedIds() {
-    const u = new Set(), add = v => { v = String(v || ''); if (v.startsWith('f:')) u.add(v.slice(2)); else if (v.startsWith('p:')) u.add('bi-' + v.slice(2)); };
+    const u = new Set(), add = value => addFontRef(u, value);
     if (S.enabled) {
       const E = EF || S;
       GROUPS.forEach(k => { add(E.g[k].family); add(E.g[k].sbFamily); });
@@ -532,6 +575,77 @@
     return u;
   }
   function ensureUsed() { const u = usedIds(); S.fonts.forEach(e => { if (u.has(e.id)) ensureMounted(e); }); BI.forEach(e => { if (u.has(e.id)) ensureMounted(e); }); }
+
+  const previewFaces = new Set(), checkedPreviewCss = new Set();
+  let previewReleaseTimer = 0;
+  function previewFont(e) {
+    const pending = ensureMounted(e);
+    if (!lazyKind(e)) {
+      previewFaces.add(e.id);
+      return;
+    }
+    if (checkedPreviewCss.has(e.id)) return;
+    checkedPreviewCss.add(e.id);
+    pending.then(async ok => {
+      const css = FACE.get(e.id);
+      if (!ok || !css || stopped) return;
+      const names = famOf(e);
+      const sample = sampleText() || '字';
+      const outcomes = await Promise.allSettled(names.map(name => doc.fonts.load(`16px ${JSON.stringify(name)}`, sample)));
+      if (stopped || FACE.get(e.id) !== css || (!isBI(e) && !S.fonts.includes(e))) return;
+      const failed = outcomes.filter(result => result.status === 'rejected').length;
+      if (failed) {
+        const allFailed = failed === outcomes.length;
+        errs.set(e.id, allFailed ? '样式已载入，字体文件加载失败' : '样式已载入，部分字体文件加载失败');
+        recordFeatureDiag('font-css', { source: diagFontKind(e), outcome: allFailed ? 'font-file-failed' : 'font-file-partial' });
+        UPDATE_UI();
+      }
+    }).catch(() => {});
+  }
+  function schedulePreviewRelease() {
+    if (stopped || !previewFaces.size || previewReleaseTimer) return;
+    previewReleaseTimer = later(() => {
+      previewReleaseTimer = 0;
+      const retain = usedIds();
+      if (S.enabled) for (const value of Object.values(S.lang)) addFontRef(retain, value);
+      if (panel.style.display === 'flex') for (const node of $$('.fm-pvt[data-fv]')) {
+        addFontRef(retain, node.dataset.fv);
+      }
+      let released = 0;
+      for (const id of previewFaces) {
+        if (retain.has(id) || loading.has(id)) continue;
+        previewFaces.delete(id);
+        const face = faces.get(id);
+        if (!face) continue;
+        doc.fonts.delete(face);
+        faces.delete(id);
+        loaded.delete(id);
+        released++;
+      }
+      if (released) recordFeatureDiag('font-preview', { outcome: 'released', count: released });
+    }, 450);
+  }
+  async function retryFont(value) {
+    const font = langEntry(value);
+    if (!font || !errs.has(font.id) || loading.has(font.id)) return;
+    if (lazyKind(font) && FACE.has(font.id)) {
+      loaded.delete(font.id);
+      checkedPreviewCss.delete(font.id);
+      errs.delete(font.id);
+    } else clearFontRuntime(font);
+    const pending = ensureMounted(font);
+    previewFont(font);
+    UPDATE_UI();
+    const ok = await pending;
+    if (stopped || (!isBI(font) && !S.fonts.includes(font))) return;
+    if (ok) {
+      langKey = '';
+      applySoon();
+    }
+    const outcome = !ok ? 'failed' : errs.has(font.id) ? 'partial' : lazyKind(font) ? 'registered' : 'loaded';
+    recordFeatureDiag('font-retry', { source: diagFontKind(font), outcome });
+    toast({ failed: '字体加载仍失败', partial: '部分字体仍无法加载', registered: '字体样式已重新载入', loaded: '字体已重新加载' }[outcome]);
+  }
 
   /* ========== 特定语言字体：把字体按文字范围裁成「别名字体」，放在字体栈最前面，所以一定生效，且只影响该语言的文字 ========== */
   const FLANGS = [
@@ -922,7 +1036,8 @@
       if (styleEl.textContent !== plain) styleEl.textContent = plain;
       topEl.textContent = top;
     }
-    refreshFrameFonts();
+    invalidateFrameFonts();
+    schedulePreviewRelease();
     scanInline = true;
     inSoon();
     recordDisplayDiag('settings');
@@ -1027,10 +1142,28 @@
     return url ? `@font-face{font-family:${JSON.stringify(e.family)};src:url(${JSON.stringify(url)})}` : '';
   }
 
-  let fontRevision = 0, frameFaces = '', stopped = false;
+  let fontRevision = 0, frameFaces = '', frameFontsDirty = false, stopped = false;
+  const frameFontScopes = new Set();
+  function invalidateFrameFonts() {
+    frameFontsDirty = true;
+    fontRevision++;
+  }
+  function setFrameFontFamilies(scope, families) {
+    if ((scope.frameFontFamilies || '') === families) return;
+    scope.frameFontFamilies = families;
+    if (families) frameFontScopes.add(scope);
+    else frameFontScopes.delete(scope);
+    invalidateFrameFonts();
+  }
   async function refreshFrameFonts() {
-    const revision = ++fontRevision;
-    const families = S.enabled ? [...Object.values(FAMS), ...Object.values(STATUS_FAMS), ...Object.values(EF.cx).map(x => resolveFamily(x.family))].join(',') : '';
+    if (!frameFontsDirty) return;
+    frameFontsDirty = false;
+    if (!frameFontScopes.size) {
+      frameFaces = '';
+      return;
+    }
+    const revision = fontRevision;
+    const families = [...frameFontScopes].map(scope => scope.frameFontFamilies).join(',');
     const entries = [...S.fonts, ...BI.values()].filter(e => famOf(e).some(n => families.includes(`"${n}"`)));
     const css = (await Promise.all(entries.map(fontCssFor))).join('\n');
     if (stopped || revision !== fontRevision || css === frameFaces) return;
@@ -1258,6 +1391,7 @@
     scope.unhook?.();
     scope.style?.remove();
     for (const node of scope.inline.keys()) patchInline(scope, node, null);
+    setFrameFontFamilies(scope, '');
     scopes.delete(scope.root);
   }
   function visitElement(scope, node) {
@@ -1283,17 +1417,22 @@
     const fam = values['font-family'];
     const child = isDocument(root);
     let css = props ? `${where}{${props}}` : '';
+    let families = fam || '';
     if (fam) css += `${where}${FONT_TEXT}{font-family:${fam}!important}`;
     const chain = chainOf(anchor);
     const status = isSb(anchor);
     if (S.enabled && chain.includes('text') && (!status || (EF.g.text.sbar && !statusFamilyFor(chain)))) {
       for (const [group, tags] of Object.entries(CEL)) {
         const custom = withLang(resolveFamily(EF.cx[group].family));
-        if (custom) css += `${where}:is(${tags.join(',')},:is(${tags.join(',')}) *){font-family:${custom}!important}`;
+        if (custom) {
+          css += `${where}:is(${tags.join(',')},:is(${tags.join(',')}) *){font-family:${custom}!important}`;
+          families += ',' + custom;
+        }
       }
     }
+    if (child) setFrameFontFamilies(scope, families);
     if (!css) { scope.style?.remove(); scope.style = null; return; }
-    const faceCss = child && (fam || css.includes('font-family:')) ? frameFaces + LANGCSS + NUMFACE : '';
+    const faceCss = child && families ? frameFaces + LANGCSS + NUMFACE : '';
     const container = child ? root.head : root;
     if (!container) return;
     if (!scope.style) {
@@ -1381,6 +1520,7 @@
     surfaceContext.clear();
     statusPending.clear();
     statusToReview.clear();
+    refreshFrameFonts();
   }
   let inT = 0;
 
@@ -1689,7 +1829,8 @@
   #fm-panel .fm-txb.dng{color:var(--dng)}
   .fm-tag{font-size:.75em;padding:.15em .55em;border-radius:999px;border:1px solid var(--line);color:var(--sub);flex-shrink:0}
   .fm-li-st{font-size:.82em;color:var(--sub);margin:.2em .2em 0;word-break:break-all}
-  .fm-li-st.bad{color:var(--dng)}
+  .fm-li-st:empty{display:none}
+  .fm-li-st.bad,.fm-li-st .bad{color:var(--dng)}
 
   .fm-bgs{display:grid;grid-template-columns:repeat(5,1fr);gap:.4em;padding:.8em 0 .5em}
   .fm-bgo{text-align:center;cursor:pointer;font-size:.82em;color:var(--sub);white-space:nowrap}
@@ -2204,22 +2345,30 @@
   let selMode = false, exScope = 'all', exSel = new Set(), exq = '', tq = '';
   const selIds = new Set(), catEdit = new Set();
 
+  function fontLoadStatus(value, font = langEntry(value)) {
+    if (!font) return '';
+    if (loading.has(font.id)) return '<span>加载中…</span>';
+    const error = errs.get(font.id);
+    if (error) return `<span class="bad">${esc(error)}</span> <button type="button" class="fm-mini" data-act="fretry" data-val="${esc(value)}">重新加载</button>`;
+    if (lazyKind(font) && loaded.has(font.id) && !famOf(font).length) return '<span>未检测到字体名</span>';
+    return '';
+  }
+  function previewStatus(value, font) {
+    return `<div class="fm-li-st" data-font-status="${esc(value)}" aria-live="polite">${fontLoadStatus(value, font)}</div>`;
+  }
   function fontRow(f) {
     const open = libOpen.has(f.id), editing = nameEdit.has(f.id), sel = selIds.has(f.id);
     const ck = selMode ? `<span class="fm-ck ${sel ? 'on' : ''}">${sel ? IC.check : ''}</span>` : '';
     const tools = (open && !selMode) ? `<button class="fm-ib sm" data-act="nedit">${IC.edit}</button><button class="fm-ib sm dng" data-act="del">${IC.bin}</button>` : '';
     const head = `<div class="fm-lrow" data-act="lopen">${ck}<span class="nm">${esc(f.name)}</span><span class="fm-tag">${tagOf[f.kind]}</span>${tools}${selMode ? '' : (open ? IC.chevU : IC.chevD)}</div>`;
     if (!open || selMode) return `<div class="fm-li" data-id="${f.id}">${head}</div>`;
-    ensureMounted(f);
-    let st = '';
-    const needName = (f.kind === 'css' || f.kind === 'html') && (!lazyKind(f) || loaded.has(f.id)) && !(f.fams && f.fams.length) && !f.famGuess;
-    if (errs.get(f.id)) st = errs.get(f.id); else if (needName) st = '未检测到字体名，请在下方填写';
+    previewFont(f);
     const guess = (f.kind === 'css' || f.kind === 'html') && (!lazyKind(f) || loaded.has(f.id)) && !(f.fams && f.fams.length)
       ? `<input type="text" class="fm-guess" placeholder="CSS 中的 font-family 名称" value="${esc(f.famGuess || '')}" style="margin:.4em 0 .3em">` : '';
     const ned = editing ? `<div class="fm-ned"><input type="text" class="fm-nm" value="${esc(f.name)}" placeholder="字体名称" autocomplete="off" spellcheck="false"><button class="fm-sbtn" data-act="nsave">保存</button><button class="fm-sbtn" data-act="nclear">清空</button></div>` : '';
     return `<div class="fm-li" data-id="${f.id}">${head}<div class="fm-lbody">${ned}
       <div class="fm-pvt" data-pv="1" data-fv="f:${f.id}" style="font-family:${fam1('f:' + f.id)}">${esc(sampleText())}</div>
-      ${st ? `<div class="fm-li-st bad">${esc(st)}</div>` : ''}${guess}</div></div>`;
+      ${previewStatus('f:' + f.id, f)}${guess}</div></div>`;
   }
   function libList() {
     const kw = lq.trim().toLowerCase();
@@ -2245,10 +2394,11 @@
   const toolsHTML = () => `<button class="fm-mini" data-act="exopen">导出</button><button class="fm-mini" data-act="selmode">${selMode ? '完成' : '整理'}</button><button class="fm-mini" data-act="catnew">新建分类</button>${selMode ? `<span class="sp"></span><span class="fm-sub" style="margin:0">已选 ${selIds.size}</span><button class="fm-mini" data-act="selall">${(() => { const v = visFonts(); return v.length && v.every(f => selIds.has(f.id)) ? '全不选' : '全选'; })()}</button><button class="fm-mini" data-act="mvopen">移入分类</button><button class="fm-mini" data-act="seldel" style="color:var(--dng)">删除</button>` : ''}`;
   function bRow(p) {
     const val = 'p:' + p[0], open = pvOpen.has(val);
-    if (open) ensureMounted(BI.get(p[0]));
+    const font = BI.get(p[0]);
+    if (open) previewFont(font);
     const head = `<div class="fm-lrow" data-act="bpv" data-val="${val}"><span class="nm">${esc(p[1])}</span>${open ? `<button class="fm-ib sm dng" data-act="bdel" data-val="${val}">${IC.bin}</button>` : ''}${open ? IC.chevU : IC.chevD}</div>`;
     if (!open) return `<div class="fm-li">${head}</div>`;
-    return `<div class="fm-li">${head}<div class="fm-lbody"><div class="fm-pvt" data-pv="1" data-fv="${val}" style="font-family:${fam1(val)}">${esc(sampleText())}</div>${errs.get('bi-' + p[0]) ? `<div class="fm-li-st bad">${esc(errs.get('bi-' + p[0]))}</div>` : ''}</div></div>`;
+    return `<div class="fm-li">${head}<div class="fm-lbody"><div class="fm-pvt" data-pv="1" data-fv="${val}" style="font-family:${fam1(val)}">${esc(sampleText())}</div>${previewStatus(val, font)}</div></div>`;
   }
   function blistHTML() {
     const kw = lq.trim().toLowerCase();
@@ -2257,7 +2407,7 @@
     return list.length ? `<div class="fm-card">${list.map(bRow).join('')}</div>` : '';
   }
   const refreshB = () => { const b = $('#fm-blist'); if (b) b.innerHTML = blistHTML(); };
-  const refreshLib = () => { refreshB(); const l = $('#fm-llist'); if (l) l.innerHTML = libList(); const t = $('#fm-tools'); if (t) t.innerHTML = toolsHTML(); };
+  const refreshLib = () => { refreshB(); const l = $('#fm-llist'); if (l) l.innerHTML = libList(); const t = $('#fm-tools'); if (t) t.innerHTML = toolsHTML(); schedulePreviewRelease(); };
 
   /* ----- 字体配方：保存 / 改名 / 删除 / 使用，并可绑定到酒馆主题 ----- */
   const recEdit = new Set(); let recName = '';
@@ -2446,7 +2596,7 @@
         if (!data) continue;
         const buf = unb64(data); try { await idbPut(e.id, buf); } catch (x) { mem.set(e.id, buf); recordFeatureDiag('font-storage', { outcome: 'memory-only' }); }
       }
-      S.fonts.push(e); if (!lazyKind(e)) await mount(e).catch(() => false); n++;
+      S.fonts.push(e); if (!lazyKind(e)) await ensureMounted(e); n++;
     }
     recordFeatureDiag('font-pack-import', { imported: n, skipped: arr.length - n });
     save(); apply(); return n;
@@ -2656,11 +2806,10 @@
   }
   function fiHTML(it, isCur) {
     const open = S.pv.pAll || pvOpen.has(it.val);
-    let eid = '';
-    if (open && it.val.startsWith('p:')) { const b = BI.get(it.val.slice(2)); if (b) { eid = b.id; ensureMounted(b); } }
-    else if (open && it.val.startsWith('f:')) { const f = S.fonts.find(x => x.id === it.val.slice(2)); if (f) { eid = f.id; ensureMounted(f); } }
+    const font = open ? langEntry(it.val) : null;
+    if (font) previewFont(font);
     return `<div class="fm-fi ${isCur ? 'sel' : ''} ${open ? 'open' : ''}"><div class="fm-fr"><button type="button" class="fm-choice" aria-pressed="${isCur}" data-act="choose" data-val="${esc(it.val)}"><span class="nm">${esc(it.name)}</span>${isCur ? IC.check : ''}</button>${eyeBtn('pvt', open, it.val)}</div>
-      ${open ? `<div class="fm-pvt" data-pv="1" data-fv="${esc(it.val)}" style="font-family:${esc(it.css || 'inherit')}">${esc(sampleText())}</div>${errs.get(eid) ? `<div class="fm-li-st bad">${esc(errs.get(eid))}</div>` : ''}` : ''}</div>`;
+      ${open ? `<div class="fm-pvt" data-pv="1" data-fv="${esc(it.val)}" style="font-family:${esc(it.css || 'inherit')}">${esc(sampleText())}</div>${font ? previewStatus(it.val, font) : ''}` : ''}</div>`;
   }
   function fontListHTML() {
     const cur = tgGet(pick), kw = q.trim().toLowerCase();
@@ -2716,12 +2865,17 @@
       button.setAttribute('aria-pressed', active);
     });
     body.scrollTop = resetScroll ? 0 : st;
+    schedulePreviewRelease();
   }
   function refreshAfterFont() {
     if (panel.style.display !== 'flex') return;
     const ae = SR.activeElement;
     if (pick) { $$('.fm-pvt[data-fv]').forEach(n => { n.style.fontFamily = resolveFamily(n.dataset.fv) || 'inherit'; }); }
     else if (S.tab === 'fonts') { const l = $('#fm-llist'); if (l && !(ae && l.contains(ae))) l.innerHTML = libList(); refreshB(); $$('.fm-pvt[data-fv]').forEach(n => { n.style.fontFamily = resolveFamily(n.dataset.fv) || 'inherit'; }); }
+    $$('.fm-li-st[data-font-status]').forEach(node => {
+      const html = fontLoadStatus(node.dataset.fontStatus);
+      if (node.innerHTML !== html) node.innerHTML = html;
+    });
   }
   function updEnable() {
     const toggle = $('[data-act="toggle"]');
@@ -2992,13 +3146,13 @@
       };
       if (pk.t === 'b' && S.bind[pk.k] && S.bind[pk.k] !== 'font:' + val) ask('更换绑定', '是否确认更换绑定？', '确认', false, go); else go();
     }
-    else if (a === 'pvt') { const k = t.dataset.key; pvOpen.has(k) ? pvOpen.delete(k) : pvOpen.add(k); $('#fm-flist').innerHTML = fontListHTML(); }
+    else if (a === 'pvt') { const k = t.dataset.key; pvOpen.has(k) ? pvOpen.delete(k) : pvOpen.add(k); $('#fm-flist').innerHTML = fontListHTML(); schedulePreviewRelease(); }
     else if (a === 'bpv') { const k = t.dataset.val; pvOpen.has(k) ? pvOpen.delete(k) : pvOpen.add(k); refreshB(); }
     else if (a === 'bdel') {
       const k = (t.dataset.val || '').slice(2), p = PRE_MAP[k]; if (!p) return;
       ask('删除字体', `确定删除「${p[1]}」吗？\n删除后可通过「清空设置」恢复。`, '删除', true, () => { if (!S.bdel.includes(k)) S.bdel.push(k); pvOpen.delete('p:' + k); save(); render(); toast('已删除'); });
     }
-    else if (a === 'pcfold') { const k = t.dataset.k; S.ui.fold[k] = !S.ui.fold[k]; save(); const l = $('#fm-flist'); if (l) l.innerHTML = fontListHTML(); }
+    else if (a === 'pcfold') { const k = t.dataset.k; S.ui.fold[k] = !S.ui.fold[k]; save(); const l = $('#fm-flist'); if (l) l.innerHTML = fontListHTML(); schedulePreviewRelease(); }
     else if (a === 'pall') { S.pv.pAll = !S.pv.pAll; pvOpen.clear(); save(); render(); }
     else if (a === 'fold') { const k = t.dataset.k; S.ui.fold[k] = !S.ui.fold[k]; save(); render(); }
 
@@ -3169,6 +3323,7 @@
     else if (a === 'kind') { impKind = t.dataset.v; impMsg = ''; impType = ''; render(); }
     else if (a === 'pickfile') { try { fileEl.click(); } catch (x) {} }
     else if (a === 'add') addFont();
+    else if (a === 'fretry') retryFont(t.dataset.val);
     else if (a === 'lopen') {
       const id = t.closest('.fm-li').dataset.id;
       if (selMode) { selIds.has(id) ? selIds.delete(id) : selIds.add(id); refreshLib(); }
@@ -3343,8 +3498,8 @@
     else if (el.id === 'fm-sbsel') { S.sbarSel = el.value.trim(); applySoon(); saveSoon(); }
     else if (el.id === 'fm-tq') { tq = el.value; const l = $('#fm-tlist'); if (l) l.innerHTML = themeListHTML(); }
     else if (el.id === 'fm-exq') { exq = el.value; const l = $('#fm-exl'); if (l) l.innerHTML = exListHTML(); }
-    else if (el.id === 'fm-q') { q = el.value; $('#fm-flist').innerHTML = fontListHTML(); }
-    else if (el.id === 'fm-lq') { lq = el.value; refreshB(); const l = $('#fm-llist'); if (l) l.innerHTML = libList(); }
+    else if (el.id === 'fm-q') { q = el.value; $('#fm-flist').innerHTML = fontListHTML(); schedulePreviewRelease(); }
+    else if (el.id === 'fm-lq') { lq = el.value; refreshB(); const l = $('#fm-llist'); if (l) l.innerHTML = libList(); schedulePreviewRelease(); }
     else if (el.id === 'fm-sample') { S.pv.custom = el.value; saveSoon(); syncPv(); }
     else if (el.id === 'fm-imp-url') dr.url = el.value;
     else if (el.id === 'fm-imp-css') dr.css = el.value;
@@ -3493,6 +3648,7 @@
   }
   function closePanel() {
     panel.style.display = 'none';
+    schedulePreviewRelease();
     recordFeatureDiag('panel', { outcome: 'closed' });
     try { const ae = SR.activeElement; if (ae && ae.blur) ae.blur(); } catch (e) {}
   }
@@ -3615,7 +3771,7 @@
   function diagFontReadiness(value) {
     const font = langEntry(value);
     if (!font) return null;
-    if (errs.has(font.id)) return 'failed';
+    if (errs.has(font.id)) return FACE.has(font.id) ? 'registered-with-error' : 'failed';
     if (faces.get(font.id)?.status === 'loaded') return 'loaded';
     if (loading.has(font.id)) return 'loading';
     return FACE.get(font.id)?.trim() ? 'registered' : 'pending';
@@ -3909,8 +4065,8 @@
       + '<div id="fm-ext-ver" class="menu_button" style="margin:0;flex:1 1 auto;justify-content:flex-start;text-align:left;flex-wrap:wrap;cursor:default;pointer-events:none;background:transparent!important;box-shadow:none!important;border:1px solid var(--SmartThemeBorderColor, rgba(128,128,128,.4))!important"><span id="fm-ext-vt"></span><span id="fm-ext-msg" style="opacity:.75;white-space:pre-wrap"></span></div>'
       + '</div>'
       + '<details><summary>版本更新说明</summary>'
+      + '<strong>v1.9.10</strong><ul><li>同源前端卡用到本地字体时，才为它准备字体。</li><li>收起或离开预览后释放闲置的本地和链接字体。</li><li>已添加的字体加载失败时，可在预览里点「重新加载」。</li></ul>'
       + '<strong>v1.9.9</strong><ul><li>生成回复时由样式表应用排版，行内样式等额外处理延后到生成结束。</li><li>诊断日志自动记录字体、排版、颜色、备份、面板和流式状态。遇到问题后可直接复制。</li></ul>'
-      + '<strong>v1.9.8</strong><ul><li>状态栏可以单独选字体，支持同源前端卡。</li><li>面板和悬浮球的「跟随酒馆」配色会随深浅切换更新。</li><li>诊断日志增加状态栏字体和面板配色状态。</li></ul>'
       + '</details>'
       + '<details><summary>诊断日志</summary>'
       + '<p>自动保留本页近期的功能状态和操作结果。遇到问题后，直接复制日志。</p>'
@@ -3989,7 +4145,7 @@
     doc.removeEventListener('visibilitychange', onHostResume);
     P.removeEventListener('pageshow', onHostResume);
     P.removeEventListener('focus', onHostResume);
-    clearTimeout(applyT); clearTimeout(saveT); clearTimeout(toastT); clearTimeout(fontUiT); clearTimeout(wandT); clearTimeout(extT); clearTimeout(extMsgT); clearInterval(themeT); clearTimeout(inT); clearTimeout(ballTapT);
+    clearTimeout(applyT); clearTimeout(saveT); clearTimeout(toastT); clearTimeout(fontUiT); clearTimeout(wandT); clearTimeout(extT); clearTimeout(extMsgT); clearInterval(themeT); clearTimeout(inT); clearTimeout(ballTapT); clearTimeout(previewReleaseTimer);
     clearSurfaces();
     for (const id of fileSources.keys()) releaseFontUrl(id);
     P.removeEventListener('resize', onResize);

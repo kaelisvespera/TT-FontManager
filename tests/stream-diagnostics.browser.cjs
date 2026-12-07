@@ -22,6 +22,12 @@ test('automatically records recent feature and stream events without polling lay
       Object.defineProperty(document, 'hidden', { value: false });
       window.diagLayoutReads = 0;
       window.diagIntervals = 0;
+      window.streamCoverageScans = 0;
+      const queryAll = Element.prototype.querySelectorAll;
+      Element.prototype.querySelectorAll = function (selector) {
+        if (selector === '*' && this.id === 'stream-wrapper' && document.body.dataset.generating === 'true') streamCoverageScans++;
+        return queryAll.call(this, selector);
+      };
       const readBounds = Element.prototype.getBoundingClientRect;
       Element.prototype.getBoundingClientRect = function () {
         if (new Error().stack.includes('sampleStreamDiag')) diagLayoutReads++;
@@ -56,6 +62,7 @@ test('automatically records recent feature and stream events without polling lay
     });
     const wrapper = page.locator('#stream-wrapper');
     await page.waitForTimeout(850);
+    assert.equal(await page.evaluate(() => streamCoverageScans), 0);
     assert.equal(await wrapper.getAttribute('data-fm-with-p'), null);
     assert.equal(await wrapper.locator('p').evaluate(p => p.style.fontFamily), 'serif');
     await page.evaluate(() => document.querySelector('#fm-diag-copy').click());
@@ -128,8 +135,10 @@ test('keeps the first paragraph drop and distinguishes exact input changes acros
       async emit(type) { for (const handler of [...listeners[type]]) await handler(0); },
     };
     const body = document.querySelector('.mes_text');
-    const model = { mes: 'private-original-AAA' };
-    body.innerHTML = '<p>private paragraph</p>'.repeat(12);
+    const model = { mes: 'private-original-AAA<div>' };
+    const paragraphs = Array.from({ length: 12 }, (_, i) => `private paragraph ${i + 10}.`);
+    const fullReply = paragraphs.map(text => `<p>${text}</p>`).join('');
+    body.innerHTML = fullReply;
     eventSource.on('received', () => { model.mes = model.mes.replace('AAA', 'BBB'); });
     const context = {
       chat: [model], eventTypes, eventSource, streamingProcessor: null,
@@ -146,10 +155,11 @@ test('keeps the first paragraph drop and distinguishes exact input changes acros
       },
       scroll() { document.querySelector('#chat').dispatchEvent(new Event('scroll')); },
       collapse() {
-        context.streamingProcessor.result += '<details><summary>private summary</summary>';
-        model.mes += '<details><summary>private summary</summary>';
+        const chunk = '</DIV><details><summary>private summary</summary>';
+        context.streamingProcessor.result += chunk;
+        model.mes += chunk;
         body.innerHTML = '<p>private paragraph</p>'.repeat(3) +
-          '<details class="custom-rbt-think" data-rbt-mesid="0"><summary>private summary</summary><p>inner private</p></details>';
+          `<pre><code>${paragraphs[3]}</code></pre><details class="custom-rbt-think" data-rbt-mesid="0"><summary>private summary</summary><p>${paragraphs[6]}</p></details>`;
       },
       async finish() {
         context.streamingProcessor.isFinished = true;
@@ -157,7 +167,7 @@ test('keeps the first paragraph drop and distinguishes exact input changes acros
         await eventSource.emit('received');
         body.replaceChildren();
         body.setAttribute('aria-busy', 'true');
-        body.innerHTML = '<p>finished private</p>'.repeat(12);
+        body.innerHTML = fullReply;
         body.removeAttribute('aria-busy');
         eventSource.on('rendered', () => setTimeout(() => body.append(document.createElement('p')), 0));
         await eventSource.emit('rendered');
@@ -186,6 +196,12 @@ test('keeps the first paragraph drop and distinguishes exact input changes acros
   assert.deepEqual(change.tailDetails, { redBird: true, umbrellaControl: false, paragraphs: 1, codeBlock: false });
   assert.deepEqual(change.formatterHooks, { beforeRegex: false, afterRegex: false, afterMarkdown: true });
   assert.equal(change.markup.message.details, 1);
+  assert.equal(change.previousMarkup.div, 1);
+  assert.equal(change.previousMarkup.divEnd, 0);
+  assert.equal(change.markup.message.divEnd, 1);
+  assert.equal(change.rawStartsWithPrevious, true);
+  assert.equal(change.messageStartsWithPrevious, true);
+  assert.deepEqual(change.textPresence, { sampled: 3, inParagraph: 1, inReply: 2, inClosedTail: 1, inPre: 1 });
   assert.deepEqual(log.phases.map(phase => phase.event),
     ['message-received-before', 'message-received-after', 'message-rendered', 'message-rendered-after', 'render-settled']);
   assert.equal(log.phases[0].messageChars, log.phases[1].messageChars);
@@ -194,5 +210,6 @@ test('keeps the first paragraph drop and distinguishes exact input changes acros
   assert.equal(log.phases[2].activity.sawAriaBusy, true);
   assert.ok(log.phases[2].activity.addedChildNodes > 0);
   assert.equal(log.phases.at(-1).reply.paragraphs, 13);
+  assert.deepEqual(log.phases.at(-1).textPresence, { sampled: 3, inParagraph: 3, inReply: 3, inClosedTail: 0, inPre: 0 });
   assert.ok(!exported.includes('private'));
 });

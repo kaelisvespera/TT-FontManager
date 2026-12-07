@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.12';
+  const VERSION = '1.9.13';
   let streamDiag = null;
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1191,6 +1191,7 @@
       scopes.get(doc).pending.add(body);
       queueStatusCheck(body);
       reviewLocksWithin(body);
+      if (scopes.size > 1) surfaceContext.add(body);
     }
     deferredStreamBodies.clear();
     inSoon();
@@ -1329,16 +1330,19 @@
           // Text replacements from streamed tokens cannot introduce a style, iframe or ShadowRoot.
           if (!scope.customStatus && m.addedNodes.length <= 1 && m.removedNodes.length <= 1 && m.addedNodes[0]?.nodeType !== 1 && m.removedNodes[0]?.nodeType !== 1) continue;
           if (element?.closest(`${OWN},[data-fm-surface]`)) continue;
-          if (scope.customStatus) queueStatusCheck(element || root);
+          const deferred = root === doc && element && deferStreamWrites(element);
           let paragraphChanged = false;
-          for (const node of m.addedNodes) {
-            if (node.nodeType !== 1 || node.matches('[data-fm-surface]')) continue;
-            scope.pending.add(node);
-            if (root === doc) {
-              if (markingBlocks && node.getRootNode() === doc) markAddedBlocks(node);
-              queueStatusCheck(node, true);
-              if (node.localName === 'p') paragraphChanged = true;
-              if (scopes.size > 1) surfaceContext.add(node);
+          if (!deferred) {
+            if (scope.customStatus) queueStatusCheck(element || root);
+            for (const node of m.addedNodes) {
+              if (node.nodeType !== 1 || node.matches('[data-fm-surface]')) continue;
+              scope.pending.add(node);
+              if (root === doc) {
+                if (markingBlocks && node.getRootNode() === doc) markAddedBlocks(node);
+                queueStatusCheck(node, true);
+                if (node.localName === 'p') paragraphChanged = true;
+                if (scopes.size > 1) surfaceContext.add(node);
+              }
             }
           }
           for (const node of m.removedNodes) {
@@ -1357,7 +1361,7 @@
               if (node.localName === 'p') paragraphChanged = true;
             }
           }
-          if (paragraphChanged && element?.parentElement?.matches('.mes_text')) {
+          if (!deferred && paragraphChanged && element?.parentElement?.matches('.mes_text')) {
             // The direct block becomes/leaves a status bar when its first/last <p> changes.
             if (markingBlocks) syncBlock(element);
             queueStatusCheck(element);
@@ -3887,11 +3891,20 @@
     return streamDiag.ids.get(node);
   }
   const diagTag = node => node ? diagBlockTags.has(node.localName) ? node.localName : 'other' : null;
-  function diagReplyShape(body) {
+  const diagCompactText = text => text.replace(/\s+/g, '');
+  function diagReplyShape(body, excerpts) {
     const list = body.children, tail = body.lastElementChild;
+    const paragraphs = body.getElementsByTagName('p');
     const positions = list.length ? [...new Set([0, Math.floor(list.length / 2), list.length - 1])] : [];
+    if (excerpts) {
+      for (const fraction of [0.25, 0.5, 0.75]) {
+        const paragraph = paragraphs[Math.floor(paragraphs.length * fraction)];
+        const excerpt = diagCompactText(paragraph?.textContent?.trimStart().slice(0, 72) || '');
+        if (excerpt.length >= 10 && !excerpts.includes(excerpt)) excerpts.push(excerpt);
+      }
+    }
     return {
-      node: diagNodeId(body), elements: list.length, paragraphs: body.getElementsByTagName('p').length,
+      node: diagNodeId(body), elements: list.length, paragraphs: paragraphs.length,
       sampleNodes: positions.map(pos => ({ pos, node: diagNodeId(list[pos]), tag: diagTag(list[pos]) })),
       tailTag: diagTag(tail),
       tailOpen: tail?.localName === 'details' ? tail.open : null,
@@ -3922,14 +3935,34 @@
   }
   function diagMarkup(text) {
     if (text === null) return null;
-    const counts = { details: 0, detailsEnd: 0, backticks: 0, tildes: 0 };
-    for (const [mark] of text.matchAll(/<\/?details(?=[\s>])|`{3}|~{3}/gi)) {
+    const counts = { details: 0, detailsEnd: 0, div: 0, divEnd: 0, backticks: 0, tildes: 0 };
+    for (const [mark, close, tag] of text.matchAll(/<(\/?)(details|div)(?=[\s>])|`{3}|~{3}/gi)) {
       if (mark[0] === '`') counts.backticks++;
       else if (mark[0] === '~') counts.tildes++;
-      else if (mark[1] === '/') counts.detailsEnd++;
-      else counts.details++;
+      else counts[tag.toLowerCase() + (close ? 'End' : '')]++;
     }
     return counts;
+  }
+  function diagTextPresence(body, excerpts) {
+    if (!body || !excerpts?.length) return null;
+    const paragraphs = new Set();
+    for (const paragraph of body.getElementsByTagName('p')) {
+      const text = diagCompactText(paragraph.textContent);
+      for (const excerpt of excerpts) {
+        if (text.includes(excerpt)) paragraphs.add(excerpt);
+      }
+      if (paragraphs.size === excerpts.length) break;
+    }
+    const tail = body.lastElementChild;
+    const replyText = diagCompactText(body.textContent);
+    const closedTail = tail?.localName === 'details' && !tail.open ? diagCompactText(tail.textContent) : '';
+    const code = Array.from(body.getElementsByTagName('pre'), pre => diagCompactText(pre.textContent));
+    return {
+      sampled: excerpts.length, inParagraph: paragraphs.size,
+      inReply: excerpts.filter(excerpt => replyText.includes(excerpt)).length,
+      inClosedTail: excerpts.filter(excerpt => closedTail.includes(excerpt)).length,
+      inPre: excerpts.filter(excerpt => code.some(block => block.includes(excerpt))).length,
+    };
   }
   function diagStageDetails(context, input, body) {
     const formatter = context?.messageFormatter;
@@ -3968,19 +4001,30 @@
     const body = findDiagReply(processor, messageId, chat);
     const family = VALS.char?.family;
     const input = diagInput(context, messageId);
-    const reply = body ? diagReplyShape(body) : null;
-    if (event === 'scroll' && reply && input.model && processor && !processor.isFinished && !processor.isStopped) {
+    const activePreview = event === 'scroll' && body && input.model && processor && !processor.isFinished && !processor.isStopped;
+    const excerpts = activePreview ? [] : null;
+    const reply = body ? diagReplyShape(body, excerpts) : null;
+    if (activePreview) {
       const previous = session.preview;
+      let baseline = null;
       if (previous?.input.processor === processor && previous.input.model === input.model) {
         const dropped = previous.reply.node === reply.node && reply.paragraphs < previous.reply.paragraphs;
         const folded = previous.reply.tailTag !== 'details' && reply.tailTag === 'details' && reply.tailOpen === false;
-        if (dropped || folded) addDiagEntry('previewChanges', 12, dropped ? 'paragraph-drop' : 'closed-tail-appeared', {
-          run: diagNodeId(processor), previousMs: previous.ms, previousReply: previous.reply, reply,
-          sameInput: diagSameInput(previous.input, input), ...diagTextLengths(input),
-          ...diagStageDetails(context, input, body),
-        });
+        baseline = previous.baseline;
+        if ((dropped || folded) && (input.raw?.length || input.text?.length)) {
+          if (!baseline?.length) baseline = previous.excerpts;
+          addDiagEntry('previewChanges', 12, dropped ? 'paragraph-drop' : 'closed-tail-appeared', {
+            run: diagNodeId(processor), previousMs: previous.ms, previousReply: previous.reply, reply,
+            sameInput: diagSameInput(previous.input, input), ...diagTextLengths(input),
+            rawStartsWithPrevious: previous.input.raw?.length && input.raw !== null ? input.raw.startsWith(previous.input.raw) : null,
+            messageStartsWithPrevious: previous.input.text?.length && input.text !== null ? input.text.startsWith(previous.input.text) : null,
+            previousMarkup: diagMarkup(previous.input.override || previous.input.text),
+            textPresence: diagTextPresence(body, previous.excerpts),
+            ...diagStageDetails(context, input, body),
+          });
+        }
       }
-      session.preview = { input, reply, chat, ms: Math.round(P.performance.now() - session.start) };
+      session.preview = { input, reply, chat, excerpts, baseline, ms: Math.round(P.performance.now() - session.start) };
     }
     addDiagEntry('rows', diagLimit, event, {
       run: processor && input.model ? diagNodeId(processor) : null,
@@ -4023,6 +4067,7 @@
     addDiagEntry('phases', 25, event, {
       run: trace.run, reply: body ? diagReplyShape(body) : null,
       sameInput: diagSameInput(trace.input, input), ...diagTextLengths(input),
+      textPresence: diagTextPresence(body, trace.baseline),
       ...diagStageDetails(context, input, body),
       activity: body && trace.body === body && trace.activity ? { ...trace.activity } : null,
     });
@@ -4046,7 +4091,8 @@
     const body = (chat?.isConnected && findDiagReply(processor, messageId, chat)) || findDiagReply(processor, messageId);
     if (!trace || trace.processor !== processor || trace.input?.model !== input.model) {
       clearDiagFinish(session);
-      trace = session.finish = { processor, run: diagNodeId(processor), body, chat, input: previous?.input || null };
+      trace = session.finish = { processor, run: diagNodeId(processor), body, chat,
+        input: previous?.input || null, baseline: previous?.baseline || null };
       if (body) observeDiagFinish(trace, body);
       session.finishTimer = P.setTimeout(() => clearDiagFinish(session), 12000);
     }
@@ -4220,8 +4266,8 @@
       + '<div id="fm-ext-ver" class="menu_button" style="margin:0;flex:1 1 auto;justify-content:flex-start;text-align:left;flex-wrap:wrap;cursor:default;pointer-events:none;background:transparent!important;box-shadow:none!important;border:1px solid var(--SmartThemeBorderColor, rgba(128,128,128,.4))!important"><span id="fm-ext-vt"></span><span id="fm-ext-msg" style="opacity:.75;white-space:pre-wrap"></span></div>'
       + '</div>'
       + '<details><summary>版本更新说明</summary>'
+      + '<strong>v1.9.13</strong><ul><li>生成结束后集中扫描当前回复中新出现的字体覆盖区域，减少流式期间的重复扫描。</li><li>流式缺段日志会记录原有文字是否仍在正文、是否移入尾部折叠块，以及前后容器标签的变化。</li></ul>'
       + '<strong>v1.9.12</strong><ul><li>流式缺段诊断自动保留段落骤减的采样，并区分生成结束前后正文和显示输入的变化。</li></ul>'
-      + '<strong>v1.9.11</strong><ul><li>修复收纳进千机伞的悬浮球在窗口尺寸或位置刷新时短暂闪出的情况。</li><li>悬浮球的球身、图标、边框和圆点可一起跟随 ST 主题。</li></ul>'
       + '</details>'
       + '<details><summary>诊断日志</summary>'
       + '<p>自动保留本页近期的功能状态和操作结果。遇到问题后，直接复制日志。</p>'

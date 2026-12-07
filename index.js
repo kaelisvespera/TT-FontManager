@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.13';
+  const VERSION = '1.9.14';
   let streamDiag = null;
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -3979,6 +3979,118 @@
       } : null,
     };
   }
+  function wrapDiagMethod(owner, name, call) {
+    const own = owner && Object.getOwnPropertyDescriptor(owner, name);
+    const original = owner?.[name];
+    if (typeof original !== 'function' || (own && !own.writable)) return null;
+    const wrapped = function (...args) { return call(original, this, args); };
+    if (!Reflect.set(owner, name, wrapped)) return null;
+    return () => {
+      if (owner[name] !== wrapped) return;
+      if (own) Reflect.set(owner, name, original);
+      else Reflect.deleteProperty(owner, name);
+    };
+  }
+  function observeDiagFormatter(formatter, messageId, excerpts) {
+    if (!formatter?.stage) return () => [];
+    const phases = [];
+    let current;
+    const section = () => ({ calls: 0, chars: 0, matches: new Set() });
+    const stop = wrapDiagMethod(formatter, 'runStage', (original, receiver, args) => {
+      const output = Reflect.apply(original, receiver, args);
+      const [stage, text, base] = args;
+      if (base?.messageId !== messageId || base.isReasoning || typeof output !== 'string') return output;
+      const stages = formatter.stage;
+      if (stage === stages.BEFORE_REGEX) {
+        current = null;
+        if (phases.length < 6) {
+          current = { generating: doc.body.dataset.generating === 'true', input: section(), regexBlocks: section(), markdownBlocks: section() };
+          phases.push(current);
+        }
+      }
+      const field = stage === stages.BEFORE_REGEX ? current?.input : stage === stages.AFTER_REGEX ? current?.regexBlocks
+        : stage === stages.AFTER_MARKDOWN ? current?.markdownBlocks : null;
+      if (field) {
+        const value = stage === stages.BEFORE_REGEX ? text : output;
+        if (typeof value !== 'string') return output;
+        // TT calls the later stages only for blocks that miss the streaming formatter cache.
+        field.calls++;
+        field.chars += value.length;
+        if (field.matches.size < excerpts.length) {
+          const compact = diagCompactText(stage === stages.AFTER_MARKDOWN ? value.replace(/<[^<>]*>/g, '') : value);
+          for (const excerpt of excerpts) if (compact.includes(excerpt)) field.matches.add(excerpt);
+        }
+      }
+      return output;
+    });
+    const counts = value => ({ calls: value.calls, chars: value.chars, excerptMatches: value.matches.size });
+    return () => {
+      stop?.();
+      return phases.map(({ generating, input, regexBlocks, markdownBlocks }) => ({
+        generating, input: counts(input), regexBlocks: counts(regexBlocks), markdownBlocks: counts(markdownBlocks),
+      }));
+    };
+  }
+  function diagNativeWriteState(body, excerpts) {
+    if (!body?.isConnected) return null;
+    return {
+      reply: diagReplyShape(body), textPresence: diagTextPresence(body, excerpts),
+      bodyHidden: body.hidden || body.classList.contains('hidden!') || body.style.display === 'none',
+      siblingPreview: !!body.parentElement?.querySelector(':scope > :is(.TH-streaming,.mes_streaming)'),
+    };
+  }
+  function armDiagNativeWrite(session, context, processor, body, excerpts) {
+    const host = P.__TAURITAVERN__?.api?.chatSurface;
+    if (host?.protocolVersion !== 1 || session.nativeSeen.has(processor)) return;
+    session.nativeProbe?.stop();
+    session.nativeSeen.add(processor);
+    const messageId = processor.messageId;
+    const restore = [];
+    const probe = { stop() {
+      P.clearTimeout(probe.timer);
+      restore.splice(0).forEach(dispose => dispose());
+      if (session.nativeProbe === probe) session.nativeProbe = null;
+    } };
+    session.nativeProbe = probe;
+    const watch = (name, event, waitForCompletion) => {
+      const reset = wrapDiagMethod(processor, name, (original, receiver, args) => {
+        if (args[0] !== messageId) return Reflect.apply(original, receiver, args);
+        reset();
+        if (streamDiag !== session || doc.hidden) {
+          if (waitForCompletion) probe.stop();
+          return Reflect.apply(original, receiver, args);
+        }
+        const before = diagNativeWriteState(body, excerpts);
+        const getPasses = observeDiagFormatter(context.messageFormatter, messageId, excerpts);
+        restore.push(getPasses);
+        const record = () => {
+          try {
+            const passes = getPasses();
+            if (streamDiag === session) addDiagEntry('nativeWrites', 8, event, {
+              run: diagNodeId(processor), managed: host.isManagedOwnershipRequired?.() ?? null,
+              before, after: diagNativeWriteState(body, excerpts), passes,
+            });
+          } catch {
+            // Diagnostics must not interrupt the host's write or finalization.
+          } finally {
+            if (waitForCompletion) probe.stop();
+          }
+        };
+        let pending;
+        try {
+          pending = Reflect.apply(original, receiver, args);
+          return pending;
+        } finally {
+          if (waitForCompletion && pending?.then) void pending.then(record, record);
+          else record();
+        }
+      });
+      if (reset) restore.push(reset);
+    };
+    watch('writeMesText', 'preview-write', false);
+    watch('finalizeIntermediaryMessage', 'finalize-write', true);
+    probe.timer = P.setTimeout(() => probe.stop(), 120000);
+  }
   function findDiagReply(processor, messageId, chat) {
     const fromProcessor = processor?.messageTextDom;
     if (fromProcessor?.isConnected && (!chat || chat.contains(fromProcessor))) return fromProcessor;
@@ -4013,13 +4125,17 @@
         baseline = previous.baseline;
         if ((dropped || folded) && (input.raw?.length || input.text?.length)) {
           if (!baseline?.length) baseline = previous.excerpts;
+          const textPresence = diagTextPresence(body, previous.excerpts);
+          if (textPresence && textPresence.inReply < textPresence.sampled) {
+            armDiagNativeWrite(session, context, processor, body, previous.excerpts);
+          }
           addDiagEntry('previewChanges', 12, dropped ? 'paragraph-drop' : 'closed-tail-appeared', {
             run: diagNodeId(processor), previousMs: previous.ms, previousReply: previous.reply, reply,
             sameInput: diagSameInput(previous.input, input), ...diagTextLengths(input),
             rawStartsWithPrevious: previous.input.raw?.length && input.raw !== null ? input.raw.startsWith(previous.input.raw) : null,
             messageStartsWithPrevious: previous.input.text?.length && input.text !== null ? input.text.startsWith(previous.input.text) : null,
             previousMarkup: diagMarkup(previous.input.override || previous.input.text),
-            textPresence: diagTextPresence(body, previous.excerpts),
+            textPresence,
             ...diagStageDetails(context, input, body),
           });
         }
@@ -4126,6 +4242,7 @@
     const generating = doc.body.dataset.generating === 'true', swiping = doc.body.dataset.swiping === 'true';
     const wasActive = session.generating || session.swiping;
     if (generating && !session.generating) {
+      session.nativeProbe?.stop();
       clearDiagFinish(session);
       for (const [type, listener, first] of session.phaseListeners) {
         if (first) session.eventSource.makeFirst(type, listener);
@@ -4149,8 +4266,8 @@
   }
   function startStreamDiag() {
     const session = {
-      start: P.performance.now(), rows: [], display: [], phases: [], features: [], previewChanges: [],
-      ids: new WeakMap(), nextId: 0, reply: null, fontWrites: {}, dropped: 0,
+      start: P.performance.now(), rows: [], display: [], phases: [], features: [], previewChanges: [], nativeWrites: [],
+      ids: new WeakMap(), nativeSeen: new WeakSet(), nextId: 0, reply: null, fontWrites: {}, dropped: 0,
       generating: false, swiping: false, scrollTimer: 0, finishTimer: 0, phaseListeners: [],
     };
     streamDiag = session;
@@ -4178,6 +4295,7 @@
   function stopStreamDiag() {
     if (!streamDiag) return;
     streamDiag.lifecycle.disconnect();
+    streamDiag.nativeProbe?.stop();
     P.clearTimeout(streamDiag.scrollTimer);
     clearDiagFinish(streamDiag);
     doc.removeEventListener('scroll', onDiagScroll, true);
@@ -4210,10 +4328,10 @@
         return { scope, font: diagFontValue(family), readiness: diagFontReadiness(family), size, weight, lineHeight };
       }),
     };
-    const { display, phases, features, settings, previewChanges } = streamDiag;
+    const { display, phases, features, settings, previewChanges, nativeWrites } = streamDiag;
     const rows = streamDiag.rows.slice();
     let dropped = streamDiag.dropped;
-    const limit = 59000 - JSON.stringify({ display, phases, features, settings, coverage, applied, previewChanges }).length;
+    const limit = 59000 - JSON.stringify({ display, phases, features, settings, coverage, applied, previewChanges, nativeWrites }).length;
     const sizes = rows.map(row => JSON.stringify(row).length + 1);
     let size = sizes.reduce((sum, n) => sum + n, 0);
     for (const discard of [row => row.event === 'scroll', () => true]) {
@@ -4227,7 +4345,7 @@
     return JSON.stringify({
       kind: 'TT-FontManager diagnostic', schema: 4, extension: VERSION, platform, browser,
       viewport: [P.innerWidth, P.innerHeight], pixelRatio: P.devicePixelRatio,
-      scrollSampleMs: diagScrollDelay, dropped, settings, coverage, applied, features, display, phases, previewChanges, rows: rows.filter(Boolean),
+      scrollSampleMs: diagScrollDelay, dropped, settings, coverage, applied, features, display, phases, previewChanges, nativeWrites, rows: rows.filter(Boolean),
     });
   }
 
@@ -4266,8 +4384,8 @@
       + '<div id="fm-ext-ver" class="menu_button" style="margin:0;flex:1 1 auto;justify-content:flex-start;text-align:left;flex-wrap:wrap;cursor:default;pointer-events:none;background:transparent!important;box-shadow:none!important;border:1px solid var(--SmartThemeBorderColor, rgba(128,128,128,.4))!important"><span id="fm-ext-vt"></span><span id="fm-ext-msg" style="opacity:.75;white-space:pre-wrap"></span></div>'
       + '</div>'
       + '<details><summary>版本更新说明</summary>'
+      + '<strong>v1.9.14</strong><ul><li>检测到流式正文缺段时，自动对照 TT 的显示正则、Markdown 和正文写入阶段。</li></ul>'
       + '<strong>v1.9.13</strong><ul><li>生成结束后集中扫描当前回复中新出现的字体覆盖区域，减少流式期间的重复扫描。</li><li>流式缺段日志会记录原有文字是否仍在正文、是否移入尾部折叠块，以及前后容器标签的变化。</li></ul>'
-      + '<strong>v1.9.12</strong><ul><li>流式缺段诊断自动保留段落骤减的采样，并区分生成结束前后正文和显示输入的变化。</li></ul>'
       + '</details>'
       + '<details><summary>诊断日志</summary>'
       + '<p>自动保留本页近期的功能状态和操作结果。遇到问题后，直接复制日志。</p>'

@@ -135,8 +135,8 @@ test('keeps the first paragraph drop and distinguishes exact input changes acros
       async emit(type) { for (const handler of [...listeners[type]]) await handler(0); },
     };
     const body = document.querySelector('.mes_text');
-    const model = { mes: 'private-original-AAA<div>' };
     const paragraphs = Array.from({ length: 12 }, (_, i) => `private paragraph ${i + 10}.`);
+    const model = { mes: `private-original-AAA<div>\n${paragraphs.join('\n')}` };
     const fullReply = paragraphs.map(text => `<p>${text}</p>`).join('');
     body.innerHTML = fullReply;
     eventSource.on('received', () => { model.mes = model.mes.replace('AAA', 'BBB'); });
@@ -145,12 +145,39 @@ test('keeps the first paragraph drop and distinguishes exact input changes acros
       messageFormatter: {
         stage: { BEFORE_REGEX: 'before', AFTER_REGEX: 'after', AFTER_MARKDOWN: 'markdown' },
         hasHooks: stage => stage === 'markdown',
+        runStage(_stage, text) { return text; },
       },
     };
+    window.__TAURITAVERN__ = { api: { chatSurface: { protocolVersion: 1, isManagedOwnershipRequired: () => false } } };
     window.SillyTavern = { getContext: () => context };
+    const format = (processed, html) => {
+      const formatter = context.messageFormatter;
+      const base = { messageId: 0 };
+      formatter.runStage('before', model.mes, base);
+      formatter.runStage('after', processed, base);
+      return formatter.runStage('markdown', html, base);
+    };
+    const writeMesText = () => {
+      body.innerHTML = format(model.mes.replace(paragraphs[9], ''), body.innerHTML);
+    };
+    const finalizeIntermediaryMessage = async () => {
+      writeMesText();
+      context.streamingProcessor.isFinished = true;
+      document.body.dataset.generating = 'false';
+      await eventSource.emit('received');
+      // Mimic a content processor briefly marking this same live body as pending.
+      body.replaceChildren();
+      body.setAttribute('aria-busy', 'true');
+      body.innerHTML = format(model.mes, fullReply);
+      body.removeAttribute('aria-busy');
+      eventSource.on('rendered', () => setTimeout(() => body.append(document.createElement('p')), 0));
+      await eventSource.emit('rendered');
+    };
+    const originalRunStage = context.messageFormatter.runStage;
     window.qaStage = {
       start() {
-        context.streamingProcessor = { messageId: 0, messageTextDom: body, result: model.mes, isFinished: false };
+        context.streamingProcessor = { messageId: 0, messageTextDom: body, result: model.mes, isFinished: false,
+          writeMesText, finalizeIntermediaryMessage };
         document.body.dataset.generating = 'true';
       },
       scroll() { document.querySelector('#chat').dispatchEvent(new Event('scroll')); },
@@ -161,18 +188,13 @@ test('keeps the first paragraph drop and distinguishes exact input changes acros
         body.innerHTML = '<p>private paragraph</p>'.repeat(3) +
           `<pre><code>${paragraphs[3]}</code></pre><details class="custom-rbt-think" data-rbt-mesid="0"><summary>private summary</summary><p>${paragraphs[6]}</p></details>`;
       },
+      write() { context.streamingProcessor.writeMesText(0); },
       async finish() {
-        context.streamingProcessor.isFinished = true;
-        // Mimic a content processor briefly marking this same live body as pending.
-        await eventSource.emit('received');
-        body.replaceChildren();
-        body.setAttribute('aria-busy', 'true');
-        body.innerHTML = fullReply;
-        body.removeAttribute('aria-busy');
-        eventSource.on('rendered', () => setTimeout(() => body.append(document.createElement('p')), 0));
-        await eventSource.emit('rendered');
+        const processor = context.streamingProcessor;
+        await processor.finalizeIntermediaryMessage(0);
+        window.qaNativeRestored = processor.writeMesText === writeMesText &&
+          processor.finalizeIntermediaryMessage === finalizeIntermediaryMessage && context.messageFormatter.runStage === originalRunStage;
         context.streamingProcessor = null;
-        document.body.dataset.generating = 'false';
       },
     };
   });
@@ -182,6 +204,7 @@ test('keeps the first paragraph drop and distinguishes exact input changes acros
   await page.clock.fastForward(800);
   await page.evaluate(() => { qaStage.collapse(); qaStage.scroll(); });
   await page.clock.fastForward(800);
+  await page.evaluate(() => qaStage.write());
   await page.evaluate(() => qaStage.finish());
   await page.clock.fastForward(200);
   await page.evaluate(() => document.querySelector('#fm-diag-copy').click());
@@ -211,5 +234,12 @@ test('keeps the first paragraph drop and distinguishes exact input changes acros
   assert.ok(log.phases[2].activity.addedChildNodes > 0);
   assert.equal(log.phases.at(-1).reply.paragraphs, 13);
   assert.deepEqual(log.phases.at(-1).textPresence, { sampled: 3, inParagraph: 3, inReply: 3, inClosedTail: 0, inPre: 0 });
+  assert.deepEqual(log.nativeWrites.map(write => write.event), ['preview-write', 'finalize-write']);
+  assert.equal(log.nativeWrites[0].before.textPresence.inReply, 2);
+  assert.equal(log.nativeWrites[0].after.textPresence.inReply, 2);
+  assert.equal(log.nativeWrites[0].passes[0].input.excerptMatches, 3);
+  assert.equal(log.nativeWrites[0].passes[0].regexBlocks.excerptMatches, 2);
+  assert.deepEqual(log.nativeWrites[1].passes.map(pass => [pass.generating, pass.regexBlocks.excerptMatches]), [[true, 2], [false, 3]]);
+  assert.equal(await page.evaluate(() => qaNativeRestored), true);
   assert.ok(!exported.includes('private'));
 });

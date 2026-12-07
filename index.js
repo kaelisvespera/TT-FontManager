@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.14';
+  const VERSION = '1.9.16';
   let streamDiag = null;
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -73,8 +73,20 @@
   const CKEYS = CITEMS.map(c => c[0]);
   const STYLE_ITEMS = CITEMS.filter(c => c[0] !== 'text');
   const STYLE_KEYS = STYLE_ITEMS.map(c => c[0]);
-  const newGroup = () => ({ family: '', size: null, lineHeight: null, para: null, ls: null, weight: null, bold: false, thin: false, sys: false, sbar: false, numSys: true, sbFamily: '', sbSize: null, sbWeight: null });
-  const newFx = () => ({ line: '', lineColor: '', lpos: '', lth: null, loff: null, lround: '', lrad: null, mark: '', markColor: '', grad: '', markColor2: '', round: '', rad: null, mwrap: false });
+  const newGroup = () => ({ family: '', size: null, lineHeight: null, para: null, ls: null, indentEm: null, insetPx: null, weight: null, bold: false, thin: false, sys: false, sbar: false, numSys: true, sbFamily: '', sbSize: null, sbWeight: null });
+  const PROSE_FIELDS = [['indentEm', '首行缩进', 'em'], ['insetPx', '正文左右边距', 'px']];
+  const isProseScope = key => key === 'text' || key === 'user' || key === 'char';
+  const proseNumber = (key, v) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+    return v >= 0 && v <= (key === 'indentEm' ? 4 : 48) ? v : null;
+  };
+  const newFx = () => ({ line: '', lineColor: '', lpos: '', lth: null, loff: null, linePct: null, dotPx: null, dotGap: null, lround: '', lrad: null, mark: '', markColor: '', grad: '', markColor2: '', markWidth: null, markHeight: null, round: '', rad: null, mwrap: false });
+  const FX_LIMITS = { linePct: [10, 100], dotPx: [1, 12], dotGap: [0, 24], markWidth: [10, 100], markHeight: [5, 100] };
+  const fxNumber = (key, v) => {
+    if (!Number.isFinite(v)) return null;
+    const range = FX_LIMITS[key];
+    return !range || (v >= range[0] && v <= range[1]) ? v : null;
+  };
   const newCx = () => ({ family: '', size: null, weight: null, bold: false, thin: false });
   const UD = { fs: 13, pw: 330, ph: 520, ballTr: 0, ballSize: 44, ballIconSize: 50, panelTr: 0 };
   const DEFUI = () => ({ bg: 'gray', custom: '#f4f4f5', panel: null, btn: null, pw: null, ph: null, fs: null, fc: '', pf: '', ball: false, ballV: 2, v3: 1, ballHidden: false, ballColor: '', ballFollow: false, ballTr: null, ballSize: null, ballShape: 'circle', ballBorder: true, ballBorderColor: '', ballDot: '', ballDotOff: '', ballDotOn: false, ballDotBorder: true, ballDotBorderColor: '', ballIcon: 'star', ballIconSolid: false, panelTr: null, ballIconSize: null, ballIconColor: '', v5: 1, v6: 1, v7: 1, fold: { builtin: true, mine: false, libMine: false, libBuiltin: true, lang: true, pv: false, pvSaved: false, theme: false, recipe: false, fontList: false, ballShape: true, ballColorSec: true, ballSizeSec: true, ballTrSec: true, ballBorderSec: true, ballDotSec: true, ballIconSec: true } });
@@ -259,11 +271,16 @@
     if (!TCODE[s.pv.tgt]) s.pv.tgt = 'en';
     if (typeof s.pv.custom !== 'string') s.pv.custom = '';
     for (const k of GROUPS) { s.g[k].family = fixVal(s.g[k].family); s.g[k].bold = !!s.g[k].bold; s.g[k].thin = !!s.g[k].thin && !s.g[k].bold; s.g[k].sys = !!s.g[k].sys; s.g[k].sbar = !!s.g[k].sbar; s.g[k].numSys = s.g[k].numSys !== false; for (const p of ['sbSize', 'sbWeight']) { const v = s.g[k][p]; s.g[k][p] = (typeof v === 'number' && isFinite(v)) ? v : null; } }
-    for (const k of GROUPS) s.g[k].sbFamily = statusFontValue(s.g[k].sbFamily);
+    for (const k of GROUPS) {
+      s.g[k].sbFamily = statusFontValue(s.g[k].sbFamily);
+      for (const [p] of PROSE_FIELDS) s.g[k][p] = isProseScope(k) ? proseNumber(p, s.g[k][p]) : null;
+      delete s.g[k].dropLines; // Retire the 1.9.15 preview option.
+    }
     for (const k of STYLE_KEYS) {
       const f = s.fx[k], pick = (v, arr) => arr.includes(v) ? v : '', num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
       f.line = pick(f.line, ['', 'none', 'solid', 'double', 'wavy', 'dashed', 'ddash', 'dotted', 'ddot', 'dotmark', 'box', 'dbox']); f.lround = pick(f.lround, ['', 'sq', 'rd']); f.lrad = num(f.lrad); f.lpos = pick(f.lpos, ['', 'under', 'over', 'through', 'both']);
       f.mark = pick(f.mark, ['', 'none', 'full', 'half', 'third', 'upper']); f.grad = pick(f.grad, ['', 'h', 'v']); f.round = pick(f.round, ['', 'sq', 'rd']);
+      for (const p of Object.keys(FX_LIMITS)) f[p] = fxNumber(p, f[p]);
       f.lth = num(f.lth); f.loff = num(f.loff); f.rad = num(f.rad); f.mwrap = !!f.mwrap;
       for (const c of ['lineColor', 'markColor', 'markColor2']) if (typeof f[c] !== 'string') f[c] = '';
     }
@@ -809,8 +826,19 @@
     const dec = pos === 'over' ? 'overline' : pos === 'through' ? 'line-through' : 'underline';
     const over = pos === 'over';
     let P = 0;
+    const linePct = fxNumber('linePct', f.linePct);
     if (f.line === 'none') d.push('text-decoration-line:none', 'border-bottom:0');
-    else if (['solid', 'double', 'wavy', 'dashed', 'dotted'].includes(f.line)) {
+    else if (linePct != null && linePct < 100 && ['solid', 'double'].includes(f.line) && dec !== 'line-through') {
+      const thickness = Math.max(.5, th), gap = Math.max(1, thickness);
+      const distance = Math.max(0, off), count = f.line === 'double' ? 2 : 1;
+      const img = `linear-gradient(${col},${col})`;
+      P = distance + count * thickness + (count - 1) * gap;
+      for (let i = 0; i < count; i++) {
+        const offset = i * (thickness + gap);
+        layers.push({ img, pos: over ? `center ${offset}px` : `center calc(100% - ${offset}px)`, size: `${linePct}% ${thickness}px`, rep: 'no-repeat' });
+      }
+      d.push('text-decoration-line:none', 'border-top:0', 'border-bottom:0', `padding-${over ? 'top' : 'bottom'}:${P}px`);
+    } else if (['solid', 'double', 'wavy', 'dashed', 'dotted'].includes(f.line)) {
       d.push('border-bottom:0', `text-decoration-line:${dec}`, `text-decoration-style:${f.line}`, `text-decoration-thickness:${th}px`, `text-underline-offset:${off}px`, 'text-decoration-skip-ink:none');
       if (f.lineColor) d.push(`text-decoration-color:${f.lineColor}`);
     } else if (f.line === 'ddash' || f.line === 'ddot') {
@@ -822,9 +850,11 @@
       for (let i = 0; i < 2; i++) { const y = i * (th + gap); layers.push({ img, pos: over ? `0 ${y}px` : `0 calc(100% - ${y}px)`, size, rep: 'repeat-x' }); }
       d.push('text-decoration-line:none', 'border-top:0', 'border-bottom:0', `padding-${over ? 'top' : 'bottom'}:${off0 + 2 * th + gap}px`);
     } else if (f.line === 'dotmark') {
-      const dia = Math.max(2, th * 3), off0 = f.loff == null ? 0 : f.loff;
+      const dotPx = fxNumber('dotPx', f.dotPx), dotGap = fxNumber('dotGap', f.dotGap);
+      const dia = dotPx ?? Math.max(2, th * 3), off0 = f.loff == null ? 0 : f.loff;
+      const tile = dotGap == null ? (dotPx == null ? '1em' : `max(1em,${dia}px)`) : `${dia + dotGap}px`;
       P = off0 + dia;
-      layers.push({ img: `radial-gradient(circle closest-side,${col} 90%,transparent 100%)`, pos: over ? '0 0' : '0 100%', size: `1em ${dia}px`, rep: 'repeat-x' });
+      layers.push({ img: `radial-gradient(circle closest-side,${col} 90%,transparent 100%)`, pos: over ? '0 0' : '0 100%', size: `${tile} ${dia}px`, rep: 'repeat-x' });
       d.push('text-decoration-line:none', 'border-top:0', 'border-bottom:0', `padding-${over ? 'top' : 'bottom'}:${off0 + dia}px`);
     } else if (f.line === 'box' || f.line === 'dbox') {
       d.push('text-decoration-line:none', `border:${th}px ${f.line === 'box' ? 'solid' : 'dashed'} ${col}`, 'padding-left:.25em', 'padding-right:.25em', '-webkit-box-decoration-break:clone', 'box-decoration-break:clone');
@@ -835,14 +865,16 @@
       const c1 = f.markColor || FXDEF, c2 = f.markColor2 || '#ffffff';
       const img = f.grad ? `linear-gradient(${f.grad === 'v' ? '180deg' : '90deg'},${c1},${c2})` : `linear-gradient(${c1},${c1})`;
       const z = { full: ['100% 100%', '0 0'], half: ['100% 50%', '0 100%'], third: ['100% 34%', '0 100%'], upper: ['100% 50%', '0 0'] }[f.mark] || ['100% 100%', '0 0'];
-      let zs = z[0], zp = z[1];
+      const width = fxNumber('markWidth', f.markWidth) ?? 100;
+      const height = fxNumber('markHeight', f.markHeight) ?? parseFloat(z[0].split(' ')[1]);
+      let zs = `${width}% ${height}%`, zp = z[1];
       /* 不包裹划线：涂色只铺在文字区域，把划线所在的那一圈留出来 */
       if (!f.mwrap && P > 0) {
-        const fr = { full: 1, half: 0.5, third: 0.34, upper: 0.5 }[f.mark] || 1, low = f.mark === 'half' || f.mark === 'third';
-        zs = `100% calc(${+(fr * 100).toFixed(2)}% - ${+(fr * P).toFixed(2)}px)`;
+        const low = f.mark === 'half' || f.mark === 'third';
+        zs = `${width}% max(0px,calc(${height}% - ${+(height * P / 100).toFixed(2)}px))`;
         zp = over ? (low || f.mark === 'full' ? '0 100%' : `0 ${P}px`) : (low ? `0 calc(100% - ${P}px)` : '0 0');
       }
-      mk = { img, pos: zp, size: zs, rep: 'no-repeat' };
+      mk = { img, pos: width === 100 ? zp : zp.replace(/^0 /, 'center '), size: zs, rep: 'no-repeat' };
       /* 包裹划线：让涂色的范围一直延伸到划线 */
       if (f.mwrap && ['solid', 'double', 'wavy', 'dashed', 'dotted'].includes(f.line) && pos !== 'through') d.push(`padding-${over ? 'top' : 'bottom'}:max(0px,calc(${off + th}px - .2em))`);
       if (f.round === 'sq') d.push('border-radius:0');
@@ -957,6 +989,20 @@
     if (TX.size != null) css += `${T}{--mainFontSize:${TX.size}px!important}\n`;
     if (ownS(G.user)) css += grp(uM, `${R} #chat .mes[is_user="true"] .mes_text`, { sbar: G.user.sbar, textBase: true });
     if (ownS(G.char)) css += grp(cM, `${R} #chat .mes:not([is_user="true"]) .mes_text`, { sbar: G.char.sbar, textBase: true });
+    // Styling-only: let TT/ST own the message nodes and streaming lifecycle.
+    const proseCSS = (base, primary, local) => {
+      const indent = proseNumber('indentEm', local.indentEm) ?? proseNumber('indentEm', primary.indentEm);
+      const inset = proseNumber('insetPx', local.insetPx) ?? proseNumber('insetPx', primary.insetPx);
+      if (indent == null && inset == null) return '';
+      const prose = 'p:not(:empty):not(:has(>br:only-child,>code:only-child))' + X + NOSB;
+      const target = `${base} > ${prose}`;
+      const rules = [];
+      if (indent != null) rules.push(`text-indent:${indent}em`);
+      if (inset != null) rules.push(`margin-inline:min(${inset}px,12%)`);
+      return `${target}{${wrap(rules)}}\n`;
+    };
+    css += proseCSS(`${R} #chat .mes[is_user="true"] .mes_text`, G.text, G.user)
+      + proseCSS(`${R} #chat .mes:not([is_user="true"]) .mes_text`, G.text, G.char);
     const sbs = (key, base) => {
       const g = G[key], d = [], root = `${base} :is(${styleStatus})`;
       if (g.sbSize != null) d.push(`font-size:${g.sbSize}px`);
@@ -2164,15 +2210,17 @@
   function hasScopeChanges(key) {
     const g = S.g[key];
     return !!(g.family || g.sys || g.bold || g.thin || g.sbar !== (key === 'global') ||
-      g.numSys === false || g.sbFamily || g.sbSize != null || g.sbWeight != null || PARAMS.some(([p]) => g[p] != null) ||
+      g.numSys === false || g.sbFamily || g.sbSize != null || g.sbWeight != null || PARAMS.some(([p]) => g[p] != null) || (isProseScope(key) && PROSE_FIELDS.some(([p]) => g[p] != null)) ||
       (key === 'text' && S.eye) || (key === 'global' && (S.useThemeInitialStyles || !S.preservePluginFonts || S.extraPluginPanels)));
   }
   function typographyField(key, [p, label, unit], inherited, locked = false) {
     const value = locked ? eyeParams()[p] : S.g[key][p];
-    const follow = inherited == null ? (PARENT_SCOPE[key] ? '跟随上级' : '跟随酒馆') : `${inherited}${unit}`;
+    const prose = p === 'insetPx' || p === 'indentEm';
+    const proseLabel = prose ? ` min="0" max="${p === 'insetPx' ? 48 : 4}" aria-describedby="fm-prose-help"` : '';
+    const follow = inherited == null ? (prose && key === 'text' ? '跟随主题' : PARENT_SCOPE[key] ? '跟随上级' : '跟随酒馆') : `${inherited}${unit}`;
     return `<div class="fm-prw fm-p" data-g="${key}" data-p="${p}">
       <label class="fm-pl" for="fm-layout-${p}">${label}</label>
-      <input id="fm-layout-${p}" type="number" inputmode="decimal" step="any" placeholder="${follow}" value="${value ?? ''}"${locked ? ' disabled title="由护眼模式调整"' : ''}>
+      <input id="fm-layout-${p}" type="number" inputmode="decimal" step="any"${proseLabel} placeholder="${follow}" value="${value ?? ''}"${locked ? ' disabled title="由护眼模式调整"' : ''}>
       <button type="button" class="fm-ib sm" aria-label="清除${label}设置" data-act="rs"${locked ? ' disabled' : ''}>${IC.reset}</button></div>`;
   }
   function overrideList() {
@@ -2198,6 +2246,10 @@
       <summary>更多排版 ${IC.chevR}</summary>
       <div class="fm-advanced-body">
         <div class="fm-card">${PARAMS.slice(1).map(setting => typographyField(key, setting, inherited[setting[0]], eye)).join('')}</div>
+        ${isProseScope(key) ? `<div class="fm-card">
+           ${PROSE_FIELDS.map(setting => typographyField(key, setting, key === 'text' ? null : S.g.text[setting[0]])).join('')}
+           <div class="fm-sub" id="fm-prose-help">留空跟随主题或上级；填 0 不留边距或缩进。边距为每侧的数值，窄屏会自动限制宽度；只调整普通正文段落。</div>
+         </div>` : ''}
         <div class="fm-card">${toggle('gsys', '使用设备系统字体', g.sys)}${toggle('gbold', '粗细增强', g.bold)}${toggle('gthin', '粗细减弱', g.thin)}</div>
         ${isGlobal ? `<div class="fm-card">${toggle('pluginFonts', '保留插件自带字体', S.preservePluginFonts)}
           <div class="fm-sub">已适配构画、百面相、千千结、两三事和千机伞。插件专用字体优先，普通文字可跟随酒馆。</div>
@@ -2253,7 +2305,7 @@
   const FXG = [['', '纯色'], ['h', '横向渐变'], ['v', '竖向渐变']];
   const FXR = [['', '默认'], ['sq', '方角'], ['rd', '圆角']];
   const chips = (arr, field, cur) => `<div class="fm-lgs" style="padding:.2em 0 .6em">${arr.map(([v, n]) => `<span class="fm-lg ${cur === v ? 'on' : ''}" data-act="fxset" data-f="${field}" data-v="${v}">${n}</span>`).join('')}</div>`;
-  const fxNum = (k, key, lb, ph, v) => `<div class="fm-prw" data-fx="${k}"><span class="fm-pl">${lb}</span><input type="number" inputmode="decimal" step="any" data-fxn="${key}" placeholder="${ph}" value="${v ?? ''}"><button class="fm-ib sm" data-act="fxnrs" data-fxn="${key}">${IC.reset}</button></div>`;
+  const fxNum = (k, key, lb, ph, v) => `<div class="fm-prw" data-fx="${k}"><span class="fm-pl">${lb}</span><input type="number" inputmode="decimal" step="any" aria-label="${lb}" data-fxn="${key}" placeholder="${ph}" value="${v ?? ''}"><button class="fm-ib sm" data-act="fxnrs" data-fxn="${key}">${IC.reset}</button></div>`;
   const fxCol = (k, key, lb, v, ph, d) => `<div class="fm-prw" data-fx="${k}" data-fxk="${key}"><span class="fm-pl">${lb}</span>${colorCtl(v, ph, d)}<button class="fm-ib sm" data-act="fxcrs">${IC.reset}</button></div>`;
   const fxDim = (on, h) => on ? h : `<div class="fm-dim">${h}</div>`;
   const fxLab = (t, w) => `<div class="fm-prw"><span class="fm-pl">${t}</span><button class="fm-ib sm" data-act="fxrs" data-w="${w}">${IC.reset}</button></div>`;
@@ -2262,9 +2314,12 @@
     const lo = f.line && f.line !== 'none', mo = f.mark && f.mark !== 'none', fr = f.line === 'box' || f.line === 'dbox';
     const c1 = `<div class="fm-card" style="margin-top:.7em">` + fxLab('划线', 'line') + chips(FXL, 'line', f.line)
       + fxDim(lo, fxT('位置') + chips(FXP, 'lpos', f.lpos) + fxNum(k, 'lth', '线条粗细', '1px', f.lth) + fxNum(k, 'loff', '与文字距离', ['ddash', 'ddot', 'dotmark'].includes(f.line) ? '0px' : '3px', f.loff) + fxCol(k, 'line', '线条颜色', f.lineColor, '跟随文字')
+        + (['solid', 'double'].includes(f.line) && f.lpos !== 'through' && !(k === 'del' && !f.lpos) ? fxNum(k, 'linePct', '划线长度（%）', '100%', f.linePct) : '')
+        + (f.line === 'dotmark' ? fxNum(k, 'dotPx', '着重点大小（px）', '自动', f.dotPx) + fxNum(k, 'dotGap', '着重点间隔（px）', '自动', f.dotGap) : '')
         + (fr ? fxT('边角') + chips(FXR, 'lround', f.lround) + (f.lround === 'rd' ? fxNum(k, 'lrad', '圆角大小', '6px', f.lrad) : '') : '')) + `</div>`;
     const c2 = `<div class="fm-card" style="margin-top:.5em">` + fxLab('涂色', 'mark') + chips(FXM, 'mark', f.mark)
       + fxDim(mo, fxT('样式') + chips(FXG, 'grad', f.grad) + fxCol(k, 'mark', f.grad ? '渐变起点色' : '涂色颜色', f.markColor, '默认灰', FXDEF) + (f.grad ? fxCol(k, 'mark2', '渐变终点色', f.markColor2, '默认白', '#ffffff') : '')
+        + fxNum(k, 'markWidth', '高亮宽度（%）', '100%', f.markWidth) + fxNum(k, 'markHeight', '高亮高度（%）', '跟随样式', f.markHeight)
         + `<div class="fm-prw"><span class="fm-pl">包裹划线</span>${swH('mwrap', f.mwrap)}</div>` + fxT('边角') + chips(FXR, 'round', f.round) + (f.round === 'rd' ? fxNum(k, 'rad', '圆角大小', '6px', f.rad) : '')) + `</div>`;
     return c1 + c2;
   };
@@ -3208,7 +3263,7 @@
     /* 排版 / 颜色 */
     else if (a === 'rs') {
       const r = t.closest('.fm-p');
-      objOf(r)[r.dataset.p] = null; r.querySelector('input').value = ''; apply(); save();
+      objOf(r)[r.dataset.p] = null; const input = r.querySelector('input'); input.value = ''; input.removeAttribute('aria-invalid'); apply(); save();
       if (r.dataset.g) $('[data-act="greset"]').disabled = !hasScopeChanges(r.dataset.g);
     }
     else if (a === 'cgset') { const k = t.dataset.k, dir = t.dataset.v, g = gParse(S.colors[k]); S.colors[k] = dir ? gBuild(dir, g.dir ? g.c1 : GD1, g.dir ? g.c2 : GD2) : (g.dir ? (g.c1 === GD1 ? '' : g.c1) : g.c1); apply(); save(); render(); }
@@ -3326,7 +3381,7 @@
     else if (a === 'fxset') { const k = t.closest('.fm-ci').dataset.c; S.fx[k][t.dataset.f] = t.dataset.v; apply(); save(); render(); }
     else if (a === 'fxrs') {
       const k = t.closest('.fm-ci').dataset.c, f = S.fx[k], n = newFx();
-      const ks = t.dataset.w === 'line' ? ['line', 'lineColor', 'lpos', 'lth', 'loff', 'lround', 'lrad'] : ['mark', 'markColor', 'grad', 'markColor2', 'round', 'rad', 'mwrap'];
+      const ks = t.dataset.w === 'line' ? ['line', 'lineColor', 'lpos', 'lth', 'loff', 'linePct', 'dotPx', 'dotGap', 'lround', 'lrad'] : ['mark', 'markColor', 'grad', 'markColor2', 'markWidth', 'markHeight', 'round', 'rad', 'mwrap'];
       ks.forEach(x => f[x] = n[x]); apply(); save(); render();
     }
     else if (a === 'fxcrs') { const r = t.closest('[data-fxk]'); S.fx[r.dataset.fx][FXC[r.dataset.fxk]] = ''; apply(); save(); render(); }
@@ -3470,11 +3525,27 @@
 
   SR.addEventListener('input', ev => {
     const el = ev.target;
-    if (el.dataset && el.dataset.fxn) { const r = el.closest('[data-fx]'); if (r) { const v = el.value.trim() === '' ? null : parseFloat(el.value); S.fx[r.dataset.fx][el.dataset.fxn] = Number.isFinite(v) ? v : null; updPvColor(r.dataset.fx); applySoon(); saveSoon(); } return; }
+    if (el.dataset && el.dataset.fxn) {
+      const r = el.closest('[data-fx]'), key = el.dataset.fxn;
+      if (!r || el.validity.badInput) return;
+      const v = el.value === '' ? null : fxNumber(key, el.valueAsNumber);
+      if (Object.hasOwn(FX_LIMITS, key)) el.setAttribute('aria-invalid', String(el.value !== '' && v == null));
+      if (el.value !== '' && v == null) return;
+      const f = S.fx[r.dataset.fx];
+      if (f[key] === v) return;
+      f[key] = v; updPvColor(r.dataset.fx); applySoon(); saveSoon(); return;
+    }
     const row = el.closest('.fm-p');
     if (row && row.dataset.p && el.type === 'number') {
       const p = row.dataset.p, obj = objOf(row);
-      if (el.value === '') obj[p] = null; else if (isFinite(+el.value)) obj[p] = +el.value; else return;
+      if (p === 'indentEm' || p === 'insetPx') {
+        if (el.validity.badInput) return;
+        const n = el.value === '' ? null : proseNumber(p, el.valueAsNumber);
+        el.setAttribute('aria-invalid', String(el.value !== '' && n == null));
+        if (el.value !== '' && n == null) return;
+        if (obj[p] === n) return;
+        obj[p] = n;
+      } else if (el.value === '') obj[p] = null; else if (isFinite(+el.value)) obj[p] = +el.value; else return;
       if (row.dataset.g) $('[data-act="greset"]').disabled = !hasScopeChanges(row.dataset.g);
       applySoon(); saveSoon(); return;
     }
@@ -4384,8 +4455,8 @@
       + '<div id="fm-ext-ver" class="menu_button" style="margin:0;flex:1 1 auto;justify-content:flex-start;text-align:left;flex-wrap:wrap;cursor:default;pointer-events:none;background:transparent!important;box-shadow:none!important;border:1px solid var(--SmartThemeBorderColor, rgba(128,128,128,.4))!important"><span id="fm-ext-vt"></span><span id="fm-ext-msg" style="opacity:.75;white-space:pre-wrap"></span></div>'
       + '</div>'
       + '<details><summary>版本更新说明</summary>'
-      + '<strong>v1.9.14</strong><ul><li>检测到流式正文缺段时，自动对照 TT 的显示正则、Markdown 和正文写入阶段。</li></ul>'
-      + '<strong>v1.9.13</strong><ul><li>生成结束后集中扫描当前回复中新出现的字体覆盖区域，减少流式期间的重复扫描。</li><li>流式缺段日志会记录原有文字是否仍在正文、是否移入尾部折叠块，以及前后容器标签的变化。</li></ul>'
+      + '<strong>v1.9.16</strong><ul><li>正文新增左右边距与首行缩进；可细调划线长度、着重点和高亮宽高。</li><li>撤下测试版首字下沉；新增设置不改写流式正文。</li></ul>'
+      + '<strong>v1.9.15（测试版）</strong><ul><li>试做首行缩进与首字下沉。</li></ul>'
       + '</details>'
       + '<details><summary>诊断日志</summary>'
       + '<p>自动保留本页近期的功能状态和操作结果。遇到问题后，直接复制日志。</p>'

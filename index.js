@@ -10,7 +10,7 @@
 
   /* ========== 工具 ========== */
   const NAME = '字体管理';
-  const VERSION = '1.9.16';
+  const VERSION = '1.9.17';
   let streamDiag = null;
   const KEY = 'fm_zijing_v2';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -781,11 +781,11 @@
     return { size, weight: dpr >= 2 ? 400 : 450, lineHeight: mob ? 1.75 : 1.85, ls: mob ? 0.4 : 0.5, para: Math.round(size * 0.7) };
   }
   /* 跟随酒馆：根据当前美化主题调配一套保证可读的文字颜色 */
-  function autoColors() {
+  function autoColors(followed) {
     try {
       const cs = P.getComputedStyle(doc.documentElement), g = n => parseC(cs.getPropertyValue(n));
       const body = g('--SmartThemeBodyColor'); if (!body) return null;
-      const B = parseC((followVars() || {}).bg || '#ffffff'), bl = lumA(B);
+      const B = parseC(((followed === undefined ? followVars() : followed) || {}).bg || '#ffffff'), bl = lumA(B);
       const ensure = c => { let x = c.slice(0, 3); for (let i = 0; i < 10 && Math.abs(lumA(x) - bl) < 0.42; i++) x = mixA(x, bl > 0.5 ? [0, 0, 0] : [255, 255, 255], 0.15); return x; };
       const text = ensure(body), em = ensure(g('--SmartThemeEmColor') || mixA(text, [255, 190, 120], 0.35)), qt = ensure(g('--SmartThemeQuoteColor') || text), un = ensure(g('--SmartThemeUnderlineColor') || text);
       const hx = toHex;
@@ -915,6 +915,8 @@
     SBS = SBAR + extra;
     const styleStatus = STYLE_SBAR + extra;
     const NOSB = `:not(:where(${styleStatus},:is(${styleStatus}) *))`;
+    const A = followsTextPalette() ? autoColors() : null;
+    syncProsePalette(A);
     if (!S.enabled) return '';
     const LS = 'div,span,p,li,a,em,i,q,u,s,del,blockquote,b,strong,small,pre,code,td,th,label,dd,dt,summary,font,mark,figcaption,ul,ol,section,article,center,.name_text,.mesIDDisplay,.timestamp,.mes_timer,.tokenCounterDisplay,.swipes-counter';
     const LW = 'div,span,p,li,a,em,i,q,u,s,del,blockquote,small,pre,code,td,th,label,dd,dt,summary,font,mark,figcaption,ul,ol,section,article,center,.name_text,.mesIDDisplay,.timestamp,.mes_timer,.tokenCounterDisplay,.swipes-counter';
@@ -1017,8 +1019,7 @@
       return rules;
     };
     css += sbs('global', `${R} body`) + sbs('chat', `${R} #chat`) + sbs('text', `${R} #chat .mes_text`) + sbs('user', `${R} #chat .mes[is_user="true"]`) + sbs('char', `${R} #chat .mes:not([is_user="true"])`);
-    let C = EF.colors;
-    if (S.colorFollow) { const A = autoColors(); if (A) { C = Object.assign({}, A); for (const k of CKEYS) if (EF.colors[k]) C[k] = EF.colors[k]; } }
+    const C = A ? Object.fromEntries(CKEYS.map(k => [k, EF.colors[k] || `var(--tt-fm-follow-${k})`])) : EF.colors;
     const nsb = G.text.sbar ? '' : NOSB, xbT = X + nsb, x2T = X + ':not(code):not(pre)' + nsb;
     if (C.text) {
       const gt = gParse(C.text);
@@ -1060,6 +1061,13 @@
   const langEl = doc.createElement('style'); langEl.id = 'fm-lang-style'; doc.head.appendChild(langEl);
   const topEl = doc.createElement('style'); topEl.id = 'fm-style-top'; topEl.textContent = '@layer fmtop;';
   doc.head.insertBefore(topEl, doc.head.firstChild);
+  const prosePaletteEl = doc.createElement('style'); prosePaletteEl.id = 'fm-prose-palette'; doc.head.appendChild(prosePaletteEl);
+  let hasProsePalette = false;
+  function syncProsePalette(colors) {
+    hasProsePalette = Boolean(colors);
+    const css = colors ? `:root{${CKEYS.map(k => `--tt-fm-follow-${k}:${colors[k]}`).join(';')}}` : '';
+    if (prosePaletteEl.textContent !== css) prosePaletteEl.textContent = css;
+  }
   let sbDirty = true;
   const statusPending = new Set(), surfaceContext = new Set();
   const statusToReview = new Set();
@@ -1070,6 +1078,7 @@
     if (stopped) return;
     syncPluginProtection();
     const cssAll = buildCSS();
+    watchHostPalette();
     surfaceStylesActive = cssAll.length > 0;
     prepareStatusBlocks(surfaceStylesActive && cssAll.includes(blockMarker));
     try { ensureUsed(); } catch (x) {}
@@ -2076,7 +2085,8 @@
       if (btn.style.getPropertyValue(name) !== value) btn.style.setProperty(name, value);
     }
   }
-  const followsHostTheme = () => S.ui.bg === 'follow' || S.ui.ballFollow;
+  const followsTextPalette = () => S.enabled && S.colorFollow;
+  const followsHostTheme = () => S.ui.bg === 'follow' || S.ui.ballFollow || followsTextPalette();
   function theme() {
     const palette = followsHostTheme() ? followVars() : undefined;
     paintPanelTheme(themeVars(palette));
@@ -2087,7 +2097,7 @@
   const isDark = () => lum(themeVars().bg) < 0.5;
 
   const themeScheme = P.matchMedia?.('(prefers-color-scheme: dark)');
-  const hostColorProps = ['--SmartThemeBodyColor', '--SmartThemeBlurTintColor', '--SmartThemeChatTintColor', '--SmartThemeBorderColor', '--SmartThemeUserMesBlurTintColor', '--SmartThemeBotMesBlurTintColor'];
+  const hostColorProps = ['--SmartThemeBodyColor', '--SmartThemeEmColor', '--SmartThemeQuoteColor', '--SmartThemeUnderlineColor', '--SmartThemeBlurTintColor', '--SmartThemeChatTintColor', '--SmartThemeBorderColor', '--SmartThemeUserMesBlurTintColor', '--SmartThemeBotMesBlurTintColor'];
   const hostColorKey = () => hostColorProps.map(name => doc.documentElement.style.getPropertyValue(name)).join('|');
   let themeFrame = 0, hostPaletteObserver = null, paletteStyle = null, paletteKey = '';
   function watchHostPalette() {
@@ -2121,6 +2131,13 @@
       if (stopped || doc.hidden || !followsHostTheme()) return;
       watchHostPalette();
       const palette = followVars();
+      if (followsTextPalette()) {
+        const colors = autoColors(palette);
+        // Rebuild only if a previously missing host palette becomes available, or vice versa.
+        // Routine color changes update the palette stylesheet, not typography or chat nodes.
+        if (Boolean(colors) !== hasProsePalette) apply();
+        else syncProsePalette(colors);
+      }
       if (S.ui.bg === 'follow') {
         const v = themeVars(palette);
         if (v.bg !== panel.style.getPropertyValue('--bg') || v.fg !== panel.style.getPropertyValue('--fg')) paintPanelTheme(v);
@@ -4455,8 +4472,8 @@
       + '<div id="fm-ext-ver" class="menu_button" style="margin:0;flex:1 1 auto;justify-content:flex-start;text-align:left;flex-wrap:wrap;cursor:default;pointer-events:none;background:transparent!important;box-shadow:none!important;border:1px solid var(--SmartThemeBorderColor, rgba(128,128,128,.4))!important"><span id="fm-ext-vt"></span><span id="fm-ext-msg" style="opacity:.75;white-space:pre-wrap"></span></div>'
       + '</div>'
       + '<details><summary>版本更新说明</summary>'
+      + '<strong>v1.9.17</strong><ul><li>修复「跟随酒馆」在系统深浅色切换后保留旧正文颜色的问题；手动配色和排版设置保持不变。</li></ul>'
       + '<strong>v1.9.16</strong><ul><li>正文新增左右边距与首行缩进；可细调划线长度、着重点和高亮宽高。</li><li>撤下测试版首字下沉；新增设置不改写流式正文。</li></ul>'
-      + '<strong>v1.9.15（测试版）</strong><ul><li>试做首行缩进与首字下沉。</li></ul>'
       + '</details>'
       + '<details><summary>诊断日志</summary>'
       + '<p>自动保留本页近期的功能状态和操作结果。遇到问题后，直接复制日志。</p>'
@@ -4542,7 +4559,7 @@
     doc.removeEventListener('pointerdown', onOutDown, true); doc.removeEventListener('pointerup', onOutUp, true); doc.removeEventListener('pointercancel', onOutCancel, true);
     doc.removeEventListener('pointerup', onTap2, true);
     doc.removeEventListener('dblclick', wake, true);
-    ['fm-style', 'fm-style-top', 'fm-lang-style', 'fm-ui-style', 'fm-btn', 'fm-panel', 'fm-wand', 'fm-ext-settings', 'fm-ext-style'].forEach(id => { const n = doc.getElementById(id); if (n) n.remove(); });
+    ['fm-style', 'fm-style-top', 'fm-prose-palette', 'fm-lang-style', 'fm-ui-style', 'fm-btn', 'fm-panel', 'fm-wand', 'fm-ext-settings', 'fm-ext-style'].forEach(id => { const n = doc.getElementById(id); if (n) n.remove(); });
     sbDirty = true;
     sbFix();
     doc.querySelectorAll('[data-fm-font]').forEach(n => n.remove());

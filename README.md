@@ -10,12 +10,20 @@
 https://github.com/kaelisvespera/TT-FontManager.git
 ```
 
-切换前先停用旧字体管理器。也可以下载源码 ZIP，将解压的文件夹改名为 `TT-FontManager` 后放入 TT 数据目录的 `default-user/extensions/`，确保 `manifest.json` 位于扩展文件夹根目录。[TT 2.5.1 扩展文档](https://github.com/Darkatse/TauriTavern/blob/v2.5.1/docs/CurrentState/ThirdPartyExtensions.md#3-数据目录与优先级)
+切换前先停用旧字体管理器。手动安装时，将安装包解压为 `TT-FontManager`，放入 TT 数据目录的 `default-user/extensions/`，确保插件文件夹内有 `manifest.json`、`index.js` 和同一版本的加密包。[TT 2.5.1 扩展文档](https://github.com/Darkatse/TauriTavern/blob/v2.5.1/docs/CurrentState/ThirdPartyExtensions.md#3-数据目录与优先级)
+
+## 首次解锁
+
+安装或更新后刷新酒馆。在「扩展 → 字体管理」点「解锁字体管理」，也可以从聊天输入栏的魔法棒打开。输入发布者提供的插件专用密码。请勿输入酒馆或 GitHub 账号密码。
+
+默认勾选「记住本机」，同一个酒馆环境下次可以自动解锁。共用设备建议取消勾选。使用「扩展 → 字体管理 → 锁定并忘记本机」可清除本机解锁记录，保留字体、预设和排版。清除站点数据或更换设备后需要重新输入密码。
+
+密码只用于本地解锁。需要支持 Web Crypto 的环境，在浏览器里请使用 HTTPS 或 localhost。解锁前不会启动字体覆盖、悬浮球和诊断。无法加载时，请确认安装包完整并刷新酒馆。
 
 ## 版本更新说明
 
+- **v1.9.18** 新增本机密码解锁，原安装链接照常更新。可记住本机或随时锁定，原有字体和排版继续保留。
 - **v1.9.17** 修复「跟随酒馆」在系统深浅色切换后保留旧正文颜色的问题。
-- **v1.9.16** 「消息正文 → 更多排版」可以设置左右边距与首行缩进；「颜色」的文字样式可细调划线长度、着重点大小与间隔以及高亮宽高。撤下测试版首字下沉，新增效果不改写流式正文。
 
 ## 排版
 
